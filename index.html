@@ -9,16 +9,19 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/tambahan.css">
 </head>
-<body>
+<body class="menunggu">
 <header class="top">
   <div class="brand">
     <h1>Kamus kebutuhan RS 2027</h1>
     <p id="sumber" class="sumber"></p>
   </div>
   <div class="aksi" id="aksi">
-    <button type="button" id="btnBagikan" class="btn">Bagikan</button>
+    <span class="mode" id="lencanaMode" hidden></span>
+    <button type="button" id="btnBagikan" class="btn hanya-internal">Bagikan</button>
     <button type="button" id="btnExcel" class="btn btn-utama">Unduh Excel</button>
+    <button type="button" id="btnKeluar" class="btn hanya-internal">Keluar</button>
   </div>
 </header>
 
@@ -37,23 +40,13 @@
         </div>
       </fieldset>
 
-      <fieldset class="grup">
-        <legend>Provinsi</legend>
-        <input type="search" id="cariProv" placeholder="Cari provinsi" aria-label="Cari provinsi">
-        <div class="mini-aksi">
-          <button type="button" class="tautan" id="provSemua">Pilih yang tampil</button>
-          <button type="button" class="tautan" id="provKosong">Kosongkan</button>
-        </div>
-        <div class="daftar" id="listProv"></div>
-        <p class="bantu" id="bantuProv">Tidak ada yang dicentang = semua provinsi.</p>
-      </fieldset>
-
-      <fieldset class="grup" id="grupRuang">
-        <legend>Ruangan</legend>
-        <div class="mini-aksi">
-          <button type="button" class="tautan" id="ruangKosong">Kosongkan</button>
-        </div>
-        <div class="daftar" id="listRuang"></div>
+      <fieldset class="grup grup-dd">
+        <legend>Pilih data</legend>
+        <div class="dd-host" data-dd="S.prov"></div>
+        <div class="dd-host" data-dd="S.rs"></div>
+        <div class="dd-host" data-dd="S.ruang"></div>
+        <div class="dd-host" data-dd="S.produk"></div>
+        <p class="bantu">Tidak ada yang dicentang = semua.</p>
       </fieldset>
 
       <fieldset class="grup">
@@ -75,7 +68,7 @@
         </div>
       </fieldset>
 
-      <fieldset class="grup">
+      <fieldset class="grup hanya-internal">
         <legend>Harga produk sendiri</legend>
         <div class="segmen" id="pajak" role="radiogroup" aria-label="Basis harga produk sendiri">
           <label><input type="radio" name="pajak" value="pajak" checked><span>Dengan pajak</span></label>
@@ -96,11 +89,12 @@
         <button type="button" role="tab" data-tab="produk" aria-selected="true">Per produk</button>
         <button type="button" role="tab" data-tab="ruangan" aria-selected="false">Per ruangan</button>
         <button type="button" role="tab" data-tab="data" aria-selected="false">Data rinci</button>
+        <button type="button" role="tab" data-tab="peluang" aria-selected="false" class="hanya-internal">Peluang</button>
       </div>
       <div class="alat" id="alat">
         <input type="search" id="cari" placeholder="Cari produk atau RS" aria-label="Cari produk atau RS">
-        <label class="cek" id="lblGap"><input type="checkbox" id="gap"><span>Belum ada produk kami</span></label>
-        <label class="pilih">
+        <label class="cek hanya-internal" id="lblGap"><input type="checkbox" id="gap"><span>Belum ada produk kami</span></label>
+        <label class="pilih" id="lblUrut">
           <span>Urutkan</span>
           <select id="urut">
             <option value="rs">Jumlah RS</option>
@@ -117,29 +111,59 @@
   </main>
 </div>
 
-<dialog id="dlgBagikan" aria-labelledby="judulBagikan">
-  <form method="dialog">
-    <h2 id="judulBagikan">Bagikan tampilan ini</h2>
-    <p class="bantu">Kedua tautan membawa filter yang sedang aktif.</p>
-    <label class="tautan-blok">
-      <span>Tautan lihat saja</span>
-      <input type="text" id="urlLihat" readonly>
-      <button type="button" class="btn" data-salin="urlLihat">Salin</button>
+<dialog id="dlgMasuk" aria-labelledby="judulMasuk">
+  <form id="formMasuk">
+    <h2 id="judulMasuk">Masuk</h2>
+    <p class="bantu">Mode internal. Berisi perbandingan dengan produk sendiri dan analisis peluang.</p>
+    <label class="isian">
+      <span>Sandi</span>
+      <input type="password" id="sandi" autocomplete="current-password" required>
     </label>
-    <p class="bantu">Penerima melihat hasilnya tanpa panel filter dan tombol ekspor. Ini bukan pengaman: siapa pun yang membuka halaman ini tetap bisa melihat semua data. Untuk pembatasan, kirim file Excel.</p>
-    <label class="tautan-blok">
-      <span>Tautan dengan filter</span>
-      <input type="text" id="urlBiasa" readonly>
-      <button type="button" class="btn" data-salin="urlBiasa">Salin</button>
-    </label>
+    <p class="galat" id="galatMasuk" role="alert" hidden></p>
     <div class="dlg-aksi">
-      <button type="button" class="btn" id="btnExcel2">Unduh Excel</button>
-      <button class="btn btn-utama" value="tutup">Selesai</button>
+      <button type="submit" class="btn btn-utama" id="btnMasuk">Masuk</button>
     </div>
   </form>
 </dialog>
 
-<script src="vendor/papaparse.min.js"></script>
+<dialog id="dlgBagikan" class="lebar" aria-labelledby="judulBagikan">
+  <div>
+    <h2 id="judulBagikan">Bagikan data terpilih</h2>
+    <p class="bantu">Penerima hanya menerima data yang cocok dengan pilihan di bawah. Mereka tetap bisa memfilter, mengubah golongan harga, dan mengekspor, tetapi hanya di dalam cakupan ini. Data di luarnya tidak pernah dikirim ke penerima.</p>
+
+    <div class="bg-baris">
+      <label class="isian"><span>Nama tautan (untuk Anda)</span><input type="text" id="bgLabel" maxlength="80" placeholder="mis. Jawa Timur, patient monitor"></label>
+      <label class="isian kecil"><span>Berlaku (hari)</span><input type="number" id="bgHari" min="1" max="365" value="30"></label>
+    </div>
+
+    <fieldset class="grup">
+      <legend>Jenis data</legend>
+      <label class="cek"><input type="checkbox" data-bgjenis="Alat Kesehatan"><span>Alat kesehatan</span></label>
+      <label class="cek"><input type="checkbox" data-bgjenis="Sarana"><span>Sarana</span></label>
+    </fieldset>
+    <div class="bg-dd">
+      <div class="dd-host" data-dd="SH.prov"></div>
+      <div class="dd-host" data-dd="SH.rs"></div>
+      <div class="dd-host" data-dd="SH.ruang"></div>
+      <div class="dd-host" data-dd="SH.produk"></div>
+    </div>
+    <p><button type="button" class="tautan" id="bgPakaiFilter">Pakai filter yang sedang aktif</button></p>
+    <div class="bg-info" id="bgInfo" aria-live="polite"></div>
+
+    <div class="dlg-aksi">
+      <button type="button" class="btn btn-utama" id="bgBuat">Buat tautan</button>
+    </div>
+    <div id="bgHasil"></div>
+
+    <h3 class="sub-judul">Tautan yang sudah dibuat</h3>
+    <div id="bgDaftar" class="tabel-bungkus"></div>
+
+    <div class="dlg-aksi">
+      <button type="button" class="btn" id="bgTutup">Tutup</button>
+    </div>
+  </div>
+</dialog>
+
 <script src="vendor/xlsx.full.min.js"></script>
 <script src="js/config.js"></script>
 <script src="js/app.js"></script>
