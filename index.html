@@ -50,10 +50,15 @@
       </fieldset>
 
       <fieldset class="grup">
-        <legend>Golongan harga (juta rupiah)</legend>
+        <legend>Golongan harga</legend>
+        <div class="segmen" id="gmode" role="radiogroup" aria-label="Cara menentukan golongan harga">
+          <label><input type="radio" name="gmode" value="auto" checked><span>Otomatis</span></label>
+          <label class="hanya-internal"><input type="radio" name="gmode" value="produk"><span>Produk kami</span></label>
+          <label><input type="radio" name="gmode" value="manual"><span>Manual</span></label>
+        </div>
         <input type="text" id="edges" inputmode="decimal" aria-label="Batas golongan harga dalam juta rupiah" autocomplete="off">
-        <p class="bantu">Pisahkan dengan koma. Contoh: <code>10, 50, 120</code> membuat &lt;10, 10–50, 50–120, ≥120 jt.</p>
-        <div class="preset">
+        <p class="bantu" id="gInfo"></p>
+        <div class="preset" id="presetG">
           <button type="button" class="chip" data-edges="10,30,50,100,250,500,1000">Standar</button>
           <button type="button" class="chip" data-edges="10,50,120">Tiga lapis</button>
           <button type="button" class="chip" data-edges="25,100,500">Kasar</button>
