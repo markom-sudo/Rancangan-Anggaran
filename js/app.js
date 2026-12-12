@@ -58,6 +58,8 @@ var S = {
 var SH = { jenis: [], prov: [], rs: [], ruang: [], produk: [] };   // cakupan yang sedang disusun di dialog Bagikan
 var DATA = [], PRODUK = [], PETA = {}, REV = null, ADA_JENIS = [];
 var tampil = { produk: 60, data: 200, peluang: 60 };
+var BATAS_BANDING = 2, lainBuka = {};   // perbandingan produk sendiri: tampil 2, sisanya lewat tombol Lainnya
+var BG_TIPE = 'link';                      // tipe Bagikan: 'link' atau 'xls'
 
 function enc(s) { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 function dec(s) { var b = s.replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '='; return decodeURIComponent(escape(atob(b))); }
@@ -279,11 +281,11 @@ function urutkan(list) {
 }
 function urlRab(r) { return r && r.id && String(r.id).length >= 20 ? 'https://drive.google.com/open?id=' + encodeURIComponent(r.id) : ''; }
 function sumberHtml(r) {
-  var kode = 'RAB ' + esc(r.kode), u = urlRab(r);
+  var kode = 'RAB ' + esc(r.kode), u = urlRab(r), pos = esc((r.tab ? 'tab ' + r.tab : '') + (r.baris ? ', baris ' + r.baris : ''));
   var k = u
-    ? '<a class="kode" target="_blank" rel="noopener" href="' + esc(u) + '" title="Buka file RAB asli di Google Drive (perlu izin akses ke file itu)">' + kode + '</a>'
-    : '<span class="kode" title="Kode file RAB. Tautan ke file belum tersedia">' + kode + '</span>';
-  return k + '<div class="kecil" title="Posisi data di dalam file RAB">' + esc((r.tab ? 'tab ' + r.tab : '') + (r.baris ? ', baris ' + r.baris : '')) + '</div>';
+    ? '<a class="kode tombol-rab" target="_blank" rel="noopener" href="' + esc(u) + '" title="Buka file RAB asli di Google Drive (perlu izin akses ke file itu)">' + kode + ' <span class="ikon" aria-hidden="true">\u2197</span></a>'
+    : '<span class="kode tombol-rab nonaktif" aria-disabled="true" title="Kode file RAB. Tautan ke file belum tersedia">' + kode + '</span>';
+  return k + '<div class="kecil" title="Posisi data di dalam file RAB">' + pos + '</div>';
 }
 function daftarLink(t) { return String(t || '').match(/https?:\/\/.*?(?=https?:\/\/|\s|$)/g) || []; }
 function namaDariUrl(u) {
@@ -443,14 +445,18 @@ function detail(a, pk) {
     else {
       if (c.daftar.length) {
         h += '<table class="banding"><thead><tr><th>Produk kami</th><th class="num">Harga</th><th>Golongan</th><th class="num">Usulan RS ≥ harga kami</th><th></th></tr></thead><tbody>';
-        c.daftar.forEach(function (p) {
+        var bukaLain = !!lainBuka[a.nama];
+        c.daftar.forEach(function (p, ip) {
+          if (ip >= BATAS_BANDING && !bukaLain) return;
           var hs = hargaSendiri(p), n = a.rows.filter(function (r) { return r.harga >= hs; }).length, tot = a.rows.filter(function (r) { return r.harga > 0; }).length;
           h += '<tr><td>' + (p.url ? '<a href="' + esc(p.url) + '" target="_blank" rel="noopener">' + esc(p.nama) + '</a>' : esc(p.nama)) + (p.status && p.status !== 'ACTIVE' ? '<span class="tag">' + esc(p.status.toLowerCase().replace('_', ' ')) + '</span>' : '') + '</td>' +
             '<td class="num">' + rpPenuh(hs) + '</td><td>' + esc(bandLabels(a.edges)[bandIdx(hs, a.edges)]) + '</td>' +
             '<td class="num">' + (tot ? n + ' dari ' + tot + ' (' + Math.round(n * 100 / tot) + '%)' : '-') + '</td>' +
             '<td><button type="button" class="x" data-lepas="' + esc(p.nama) + '" aria-label="Lepas ' + esc(p.nama) + '">×</button></td></tr>';
         });
-        h += '</tbody></table><p class="bantu">Persentase tinggi berarti harga kami di bawah banyak anggaran usulan RS.</p>';
+        h += '</tbody></table>';
+        if (c.daftar.length > BATAS_BANDING) h += '<button type="button" class="tautan lainnya" data-lainnya="' + esc(a.nama) + '" aria-expanded="' + bukaLain + '">' + (bukaLain ? 'Tampilkan ' + BATAS_BANDING + ' saja' : 'Lainnya (' + (c.daftar.length - BATAS_BANDING) + ')') + '</button>';
+        h += '<p class="bantu">Persentase tinggi berarti harga kami di bawah banyak anggaran usulan RS.</p>';
       } else h += '<p class="kosong-info">Belum ada produk kami yang cocok. Pilih manual di bawah bila ada.</p>';
       h += '<div class="pilih-sendiri"><select data-tambah="' + esc(a.nama) + '" aria-label="Tambah produk sendiri"><option value="">Tambah produk sendiri…</option>' +
         PRODUK.filter(function (p) { return CFG.kategoriDiabaikan.indexOf(p.kat) < 0; }).map(function (p) { return '<option value="' + esc(p.nama) + '">' + esc(p.nama) + '</option>'; }).join('') + '</select>' +
@@ -597,65 +603,134 @@ function render() {
 }
 
 /* ---------------- ekspor ---------------- */
-function exportExcel() {
-  var rows = baris(), list = urutkan(agregat(rows)), wb = XLSX.utils.book_new();
-  var edges = S.edges, lab = bandLabels(edges), RP = '"Rp. "#,##0', NUM = '#,##0', pk = punyaKatalog();
+var RP = '[$Rp-421] #,##0', NUM = '#,##0', TOSCA = '1F7A78';
+var HINT_KOLOM = {
+  'Nama Alias': 'Nama produk yang sudah diseragamkan dari berbagai penulisan di RAB.',
+  'Nama Asal': 'Nama produk persis seperti tertulis di RAB rumah sakit.',
+  'Jml RS': 'Jumlah satuan kerja / RS yang mengusulkan produk ini.', 'Jml Usulan': 'Jumlah baris usulan.', 'Total Qty': 'Total unit barang yang diusulkan.',
+  'Harga Min': 'Harga satuan terendah.', 'Harga Tengah': 'Nilai tengah (median) harga satuan.', 'Harga Maks': 'Harga satuan tertinggi.',
+  'Total Nilai': 'Jumlah Qty x harga satuan seluruh usulan.', 'Produk Kami (cocok)': 'Produk kami yang cocok dengan nama alias ini. Satu produk per baris di dalam sel.',
+  'Provinsi': 'Provinsi RS pengusul.', 'Kab/Kota': 'Kabupaten / kota RS pengusul.', 'RS': 'Satuan kerja / rumah sakit pengusul.',
+  'Ruangan': 'Ruangan penempatan alat menurut RAB, sudah dibakukan.', 'Sub Bagian': 'Sub bagian di dalam ruangan, bila ada.',
+  'Qty': 'Jumlah barang yang diusulkan.', 'Satuan': 'Satuan barang.', 'Harga Satuan': 'Harga per satuan menurut RAB.', 'Total': 'Qty x harga satuan.',
+  'Penyedia Acuan': 'Penyedia dan produk acuan di e-katalog yang dipakai RS sebagai dasar harga. Klik untuk membuka.',
+  'Tautan Acuan Lain': 'Tautan acuan tambahan, satu per baris di dalam sel.', 'Link RAB': 'Klik untuk membuka file RAB asal (perlu izin akses ke file itu).',
+  'Keterangan': 'Keterangan dari RAB.', 'Produk Kami': 'Produk kami (dari katalog).', 'Harga Kami': 'Harga produk kami.', 'Status': 'Penilaian pasar untuk produk ini.',
+  'RS Terjangkau': 'RS yang harga usulannya minimal harga kami dikurangi toleransi.', 'RS Total': 'Seluruh RS yang mengusulkan.', 'Usulan Total': 'Seluruh baris usulan.',
+  'Unit Terjangkau': 'Unit pada usulan terjangkau.', 'Harga Tengah Usulan': 'Median harga usulan RS.', 'Potensi Penuh': 'Unit terjangkau x harga kami, bila semuanya dimenangkan.'
+};
+function hintKolom(h) {
+  h = String(h);
+  if (HINT_KOLOM[h]) return HINT_KOLOM[h];
+  if (h.indexOf('Golongan ') === 0) return 'Jumlah usulan pada golongan harga ini (batas dalam juta rupiah).';
+  if (h.indexOf('Usulan Terjangkau') === 0) return 'Usulan RS dengan harga minimal harga kami dikurangi toleransi.';
+  if (h.indexOf('Estimasi') === 0) return 'Potensi penuh x perkiraan peluang menang. Ini asumsi, bukan prediksi.';
+  return '';
+}
+function unduhBlob(blob, nama) {
+  var u = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = u; a.download = nama; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function () { URL.revokeObjectURL(u); }, 60000);
+}
+// SheetJS edisi gratis tidak bisa membekukan baris, jadi berkas hasilnya dibenahi dengan JSZip
+function simpanXlsx(wb, nama) {
+  var cadangan = function () { XLSX.writeFile(wb, nama); };
+  if (!window.JSZip) { cadangan(); return; }
+  window.JSZip.loadAsync(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })).then(function (z) {
+    var tugas = [];
+    Object.keys(z.files).forEach(function (n) {
+      if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(n)) return;
+      tugas.push(z.file(n).async('string').then(function (x) {
+        z.file(n, x.replace(/<sheetView([^>]*?)\/>/, '<sheetView$1><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView>'));
+      }));
+    });
+    return Promise.all(tugas).then(function () { return z.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }); });
+  }).then(function (blob) { unduhBlob(blob, nama); }).catch(cadangan);
+}
+function slug(t) { return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); }
+
+/* o.rows: baris yang diekspor (bawaan: yang sedang tampil); o.eksternal: tanpa golongan harga, produk kami, dan peluang */
+function exportExcel(o) {
+  o = o || {};
+  var rows = o.rows || baris(), ext = o.eksternal !== undefined ? !!o.eksternal : !INT;
+  var list = urutkan(agregat(rows)), wb = XLSX.utils.book_new();
+  var edges = S.edges, lab = bandLabels(edges), pk = !ext && punyaKatalog();
+  var HEAD = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { patternType: 'solid', fgColor: { rgb: TOSCA } }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true } };
+  var LINK = { font: { bold: true, underline: true, color: { rgb: TOSCA } }, alignment: { vertical: 'top' } };
 
   // sel dapat berupa nilai biasa atau { v: teks, l: tautan }
   function nilaiSel(c) { return c && typeof c === 'object' ? c.v : c; }
   function tulis(nama, header, data, fmt) {
     var ws = XLSX.utils.aoa_to_sheet([header].concat(data.map(function (r) { return r.map(nilaiSel); })));
-    var lebar = header.map(function (h) { return String(h).length; });
+    var lebar = header.map(function (h) { return String(h).length; }), tinggi = [{ hpt: 32 }];
+    header.forEach(function (h, j) {
+      var sel = ws[XLSX.utils.encode_cell({ r: 0, c: j })], t = hintKolom(h);
+      sel.s = HEAD;
+      if (t) sel.c = [{ a: 'Kamus RS', t: t }];
+    });
     data.forEach(function (r, i) {
+      var baris = 1;
       r.forEach(function (c, j) {
-        var v = nilaiSel(c), ref = XLSX.utils.encode_cell({ r: i + 1, c: j }), sel = ws[ref], teks;
+        var v = nilaiSel(c), sel = ws[XLSX.utils.encode_cell({ r: i + 1, c: j })], teks;
+        if (!sel) return;
         if (typeof v === 'number') {
           if (fmt[j]) sel.z = fmt[j];
-          teks = fmt[j] === RP ? 'Rp. ' + ni.format(v) : ni.format(v);
+          sel.s = { alignment: { vertical: 'top' } };
+          teks = fmt[j] === RP ? 'Rp ' + ni.format(v) : ni.format(v);
         } else {
           teks = String(v == null ? '' : v);
-          if (c && typeof c === 'object' && c.l && sel) sel.l = { Target: c.l, Tooltip: 'Buka' };
+          sel.s = { alignment: { vertical: 'top', wrapText: true } };
+          if (c && typeof c === 'object' && c.l) { sel.l = { Target: c.l, Tooltip: 'Buka' }; sel.s = LINK; }
         }
-        teks.split('\n').forEach(function (t) { if (t.length > lebar[j]) lebar[j] = t.length; });
+        var bag = teks.split('\n');
+        if (bag.length > baris) baris = bag.length;
+        bag.forEach(function (t) { if (t.length > lebar[j]) lebar[j] = t.length; });
       });
+      tinggi.push(baris > 1 ? { hpt: 15 * baris } : null);
     });
-    ws['!cols'] = lebar.map(function (w) { return { wch: Math.min(60, Math.max(8, w + 2)) }; });
+    ws['!cols'] = lebar.map(function (w) { return { wch: Math.min(60, Math.max(10, w + 2)) }; });
+    ws['!rows'] = tinggi.map(function (t) { return t || {}; });
     if (data.length) ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: data.length, c: header.length - 1 } }) };
     XLSX.utils.book_append_sheet(wb, ws, nama);
   }
 
-  // 1. ringkasan produk (golongan dihitung dengan batas yang sedang aktif)
-  var h1 = ['Produk Baku', 'Jml RS', 'Jml Usulan', 'Total Qty', 'Harga Min', 'Harga Tengah', 'Harga Maks', 'Total Nilai']
-    .concat(lab.map(function (l) { return 'Golongan ' + l + (S.ukur === 'unit' ? ' (unit)' : ''); }));
+  // 1. ringkasan produk (versi eksternal tanpa golongan harga dan tanpa produk kami)
+  var h1 = ['Nama Alias', 'Jml RS', 'Jml Usulan', 'Total Qty', 'Harga Min', 'Harga Tengah', 'Harga Maks', 'Total Nilai'];
   var f1 = [null, NUM, NUM, NUM, RP, RP, RP, RP];
-  lab.forEach(function () { f1.push(NUM); });
+  if (!ext) {
+    h1 = h1.concat(lab.map(function (l) { return 'Golongan ' + l + (S.ukur === 'unit' ? ' (unit)' : ''); }));
+    lab.forEach(function () { f1.push(NUM); });
+  }
   if (pk) h1.push('Produk Kami (cocok)');
   var d1 = list.map(function (a) {
-    var band = lab.map(function () { return 0; });
-    a.rows.forEach(function (r) { if (r.harga > 0) band[bandIdx(r.harga, edges)] += S.ukur === 'unit' ? r.qty : 1; });
-    var row = [a.nama, a.rs.size, a.rows.length, a.qty, a.min, a.med, a.max, a.nilai].concat(band);
-    if (pk) row.push(cocok(a.nama).daftar.map(function (p) { return p.nama + ' (Rp. ' + ni.format(hargaSendiri(p)) + ')'; }).join('; '));
+    var row = [a.nama, a.rs.size, a.rows.length, a.qty, a.min, a.med, a.max, a.nilai];
+    if (!ext) {
+      var band = lab.map(function () { return 0; });
+      a.rows.forEach(function (r) { if (r.harga > 0) band[bandIdx(r.harga, edges)] += S.ukur === 'unit' ? r.qty : 1; });
+      row = row.concat(band);
+    }
+    if (pk) row.push(cocok(a.nama).daftar.map(function (p) { return p.nama + ' (Rp ' + ni.format(hargaSendiri(p)) + ')'; }).join('\n'));   // satu produk per baris di dalam sel (Alt+Enter)
     return row;
   });
   tulis('Ringkasan Produk', h1, d1, f1);
 
   // 2. data rinci, dengan tautan ke file RAB sebagai acuan
-  var h2 = ['Provinsi', 'Kab/Kota', 'RS', 'Ruangan', 'Sub Bagian', 'Produk Baku', 'Produk Asal', 'Qty', 'Satuan', 'Harga Satuan', 'Total', 'Penyedia Acuan', 'Tautan Acuan Lain', 'Link RAB', 'Keterangan'];
+  var h2 = ['Provinsi', 'Kab/Kota', 'RS', 'Ruangan', 'Sub Bagian', 'Nama Alias', 'Nama Asal', 'Qty', 'Satuan', 'Harga Satuan', 'Total', 'Penyedia Acuan', 'Tautan Acuan Lain', 'Link RAB', 'Keterangan'];
   var f2 = [null, null, null, null, null, null, null, NUM, null, RP, RP];
   var d2 = rows.slice().sort(function (a, b) { return a.prov.localeCompare(b.prov) || a.rs.localeCompare(b.rs) || a.ruang.localeCompare(b.ruang) || a.produk.localeCompare(b.produk); }).map(function (r) {
     var L = daftarLink(r.link), u = urlRab(r);
     var pv = L.length ? { v: r.penyedia || namaDariUrl(L[0]), l: L[0] } : (r.penyedia || '');
-    return [r.prov, r.kab, r.rs, r.ruang, r.sub, r.produk, r.asal, r.qty, r.satuan, r.harga, r.total, pv, L.slice(1).join('  '), u ? { v: 'Buka RAB', l: u } : '', r.ket];
+    return [r.prov, r.kab, r.rs, r.ruang, r.sub, r.produk, r.asal, r.qty, r.satuan, r.harga, r.total, pv, L.slice(1).join('\n'), u ? { v: 'Buka RAB', l: u } : '', r.ket];
   });
   tulis('Data Rinci', h2, d2, f2);
 
-  // 3. khusus mode internal: hasil analisis peluang
-  if (INT && S.jenis === 'Alat Kesehatan') {
+  // 3. khusus mode internal (bukan untuk dibagikan): hasil analisis peluang
+  if (!ext && INT && S.jenis === 'Alat Kesehatan') {
     var h3 = ['Produk Kami', 'Harga Kami', 'Status', 'RS Terjangkau', 'RS Total', 'Usulan Terjangkau (toleransi harga ' + S.tol + '%)', 'Usulan Total', 'Unit Terjangkau', 'Harga Tengah Usulan', 'Potensi Penuh', 'Estimasi (peluang menang ' + S.menang + '%)'];
     var f3 = [null, RP, null, NUM, NUM, NUM, NUM, NUM, RP, RP, RP];
     tulis('Peluang', h3, peluang(rows).map(function (x) { return [x.p.nama, x.hk, STATUS[x.status], x.rsOk.size, x.rsAll.size, x.ok.length, x.all.length, x.unit, x.med, x.potensi, x.estimasi]; }), f3);
   }
-  XLSX.writeFile(wb, 'kebutuhan-rs-2027-' + (S.jenis === 'Sarana' ? 'sarana' : 'alkes') + '.xlsx');
+  simpanXlsx(wb, o.nama || ('kebutuhan-rs-2027-' + (S.jenis === 'Sarana' ? 'sarana' : 'alkes') + '.xlsx'));
 }
 
 /* ---------------- bagikan (internal) ---------------- */
@@ -673,6 +748,7 @@ function ringkasCakupan(sc) {
 function bukaBagikan() {
   SH = { jenis: [S.jenis], prov: S.prov.slice(), rs: S.rs.slice(), ruang: S.ruang.slice(), produk: S.produk.slice() };
   $('#bgLabel').value = ''; $('#bgHari').value = 30; $('#bgHasil').innerHTML = '';
+  BG_TIPE = 'link';
   renderBagikan();
   muatDaftarBagikan();
   $('#dlgBagikan').showModal();
@@ -687,7 +763,12 @@ function renderBagikan() {
     var bebas = FK.filter(function (k) { return !SH[k].length; }).map(function (k) { return DDJ[k]; });
     if (bebas.length) h += '<br><span class="awas">Tidak dibatasi: ' + bebas.join(', ') + '.</span> Semua isi dimensi itu ikut terkirim.';
   }
+  var xls = BG_TIPE === 'xls';
+  if (xls && SH.jenis.length) h += '<br>File Excel berisi ringkasan produk dan data rinci. <b>Tanpa golongan harga</b> dan tanpa data produk kami.';
   $('#bgInfo').innerHTML = h;
+  $$('#dlgBagikan input[name=bgtipe]').forEach(function (i) { i.checked = i.value === BG_TIPE; });
+  $$('#dlgBagikan [data-hanya-link]').forEach(function (el) { el.hidden = xls; });
+  $('#bgBuat').textContent = xls ? 'Unduh Excel' : 'Buat tautan';
   $('#bgBuat').disabled = !SH.jenis.length || !rows.length;
 }
 function urlBagikan(token) { return location.href.split('#')[0] + '#t=' + token; }
@@ -713,6 +794,7 @@ function pasangEvent() {
     if (host && t.matches('[data-ddv]')) {
       ddUbah(host, function (arr) { var v = t.dataset.ddv, i = arr.indexOf(v); if (t.checked && i < 0) arr.push(v); if (!t.checked && i >= 0) arr.splice(i, 1); });
     } else if (t.name === 'jenis') { S.jenis = t.value; S.ruang = []; S.produk = []; S.buka = null; S.band = null; S.gap = false; S.st = ''; render(); }
+    else if (t.name === 'bgtipe') { BG_TIPE = t.value === 'xls' ? 'xls' : 'link'; $('#bgHasil').innerHTML = ''; renderBagikan(); }
     else if (t.name === 'ukur') { S.ukur = t.value; render(); }
     else if (t.name === 'pajak') { S.pajak = t.value; S.band = null; render(); }
     else if (t.name === 'gmode') {
@@ -759,6 +841,12 @@ function pasangEvent() {
     else if (t.dataset.st) { S.st = S.st === t.dataset.st ? '' : t.dataset.st; tampil.peluang = 60; render(); }
     else if (t.dataset.lepas) { var n = t.closest('[data-produk]').dataset.produk; simpanPeta(n, cocok(n).daftar.map(function (p) { return p.nama; }).filter(function (x) { return x !== t.dataset.lepas; })); }
     else if (t.dataset.auto) simpanPeta(t.dataset.auto, []);
+    else if (t.dataset.lainnya !== undefined) {
+      var nmL = t.dataset.lainnya, dL = t.closest('[data-produk]');
+      lainBuka[nmL] = !lainBuka[nmL];
+      var agL = agregat(baris()).filter(function (x) { return x.nama === nmL; })[0];
+      if (dL && agL) $('[data-detail]', dL).innerHTML = detail(agL, punyaKatalog());
+    }
     else if (t.dataset.hapusKhusus) { delete S.khusus[t.dataset.hapusKhusus]; render(); }
     else if (t.id === 'lanjutProduk') { tampil.produk += 60; render(); }
     else if (t.id === 'lanjutData') { tampil.data += 200; render(); }
@@ -767,6 +855,11 @@ function pasangEvent() {
     else if (t.id === 'btnBagikan') bukaBagikan();
     else if (t.id === 'bgTutup') $('#dlgBagikan').close();
     else if (t.id === 'bgPakaiFilter') { SH.jenis = [S.jenis]; FK.forEach(function (k) { SH[k] = S[k].slice(); }); renderBagikan(); }
+    else if (t.id === 'bgBuat' && BG_TIPE === 'xls') {
+      var rowsX = DATA.filter(lolosSH), lb = slug($('#bgLabel').value) || slug(SH.jenis.join('-'));
+      exportExcel({ rows: rowsX, eksternal: true, nama: 'kebutuhan-rs-2027-bagikan-' + lb + '.xlsx' });
+      $('#bgHasil').innerHTML = '<div class="bg-hasil"><b>Excel disiapkan.</b> ' + ni.format(rowsX.length) + ' baris, tanpa golongan harga. Kirim file hasil unduhan ke penerima.</div>';
+    }
     else if (t.id === 'bgBuat') {
       t.disabled = true;
       api('bagikan_buat', { sesi: SESI, cakupan: SH, label: $('#bgLabel').value, hari: $('#bgHari').value }).then(function (j) {
@@ -879,6 +972,8 @@ var H_SEL = [
   ['.rentang', 'Harga satuan terendah sampai tertinggi, dan harga tengah (median).'],
   ['button.x', 'Lepas produk ini dari pemetaan produk baku.'],
   ['[data-tambah]', 'Pilih produk kami untuk dipasangkan dengan produk baku ini. Tersimpan di sheet Peta_Banding.'],
+  ['[data-lainnya]', 'Tampilkan atau sembunyikan produk kami lainnya yang cocok.'],
+  ['.tombol-rab:not(.nonaktif)', 'Buka file RAB asli di Google Drive (perlu izin akses).'],
   ['[data-auto]', 'Hapus pilihan manual dan kembali ke pencocokan otomatis.'],
   ['[data-khusus]', 'Batas golongan khusus untuk produk ini saja (juta rupiah). Kosongkan untuk memakai golongan umum.'],
   ['[data-hapus-khusus]', 'Kembali memakai golongan umum untuk produk ini.'],
