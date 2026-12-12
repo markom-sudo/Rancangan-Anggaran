@@ -291,3 +291,10 @@ a.kode:hover { border-color: var(--ink-2); }
   .baris-peluang > summary { grid-template-columns: 1fr 1fr; }
 }
 
+/* Tambahan untuk golongan harga dinamis, tautan acuan, dan petunjuk (hint). */
+#edges { margin-top: 8px; }
+#edges.dinamis { background: var(--line-2); font-style: italic; }
+#gInfo:empty { display: none; }
+.tabel td a.pv { display: block; white-space: nowrap; }
+.tabel td a.pv + a.pv { margin-top: 2px; }
+th[title], #ringkas div[title], .chip-aktif .c[title], .statistik div[title], .label-tangga span[title] { cursor: help; }
