@@ -136,9 +136,17 @@
     <h2 id="judulBagikan">Bagikan data terpilih</h2>
     <p class="bantu">Penerima hanya menerima data yang cocok dengan pilihan di bawah. Mereka tetap bisa memfilter, mengubah golongan harga, dan mengekspor, tetapi hanya di dalam cakupan ini. Data di luarnya tidak pernah dikirim ke penerima.</p>
 
+    <fieldset class="grup">
+      <legend>Cara membagikan</legend>
+      <div class="segmen" id="bgTipe" role="radiogroup" aria-label="Cara membagikan">
+        <label><input type="radio" name="bgtipe" value="link" checked><span>Tautan</span></label>
+        <label><input type="radio" name="bgtipe" value="xls"><span>File Excel</span></label>
+      </div>
+      <p class="bantu">Tautan: penerima membuka halaman ini dengan data terbatas. File Excel: Anda unduh lalu kirim sendiri, tanpa golongan harga dan tanpa data produk kami.</p>
+    </fieldset>
     <div class="bg-baris">
       <label class="isian"><span>Nama tautan (untuk Anda)</span><input type="text" id="bgLabel" maxlength="80" placeholder="mis. Jawa Timur, patient monitor"></label>
-      <label class="isian kecil"><span>Berlaku (hari)</span><input type="number" id="bgHari" min="1" max="365" value="30"></label>
+      <label class="isian kecil" data-hanya-link><span>Berlaku (hari)</span><input type="number" id="bgHari" min="1" max="365" value="30"></label>
     </div>
 
     <fieldset class="grup">
@@ -160,8 +168,8 @@
     </div>
     <div id="bgHasil"></div>
 
-    <h3 class="sub-judul">Tautan yang sudah dibuat</h3>
-    <div id="bgDaftar" class="tabel-bungkus"></div>
+    <h3 class="sub-judul" data-hanya-link>Tautan yang sudah dibuat</h3>
+    <div id="bgDaftar" class="tabel-bungkus" data-hanya-link></div>
 
     <div class="dlg-aksi">
       <button type="button" class="btn" id="bgTutup">Tutup</button>
@@ -170,6 +178,7 @@
 </dialog>
 
 <script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
 <script src="js/config.js"></script>
 <script src="js/app.js"></script>
 </body>
