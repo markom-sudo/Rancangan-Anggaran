@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kamus Kebutuhan RS 2027</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Kamus kebutuhan RS 2027</h1>
+    <p id="sumber" class="sumber"></p>
+  </div>
+  <div class="aksi" id="aksi">
+    <button type="button" id="btnBagikan" class="btn">Bagikan</button>
+    <button type="button" id="btnExcel" class="btn btn-utama">Unduh Excel</button>
+  </div>
+</header>
+
+<div id="banner" class="banner" role="status" hidden></div>
+
+<div class="layout">
+  <aside class="filter" id="filter" aria-label="Filter">
+    <details class="filter-lipat" open>
+      <summary>Filter</summary>
+
+      <fieldset class="grup">
+        <legend>Jenis</legend>
+        <div class="segmen" id="jenis" role="radiogroup" aria-label="Jenis usulan">
+          <label><input type="radio" name="jenis" value="Alat Kesehatan" checked><span>Alat kesehatan</span></label>
+          <label><input type="radio" name="jenis" value="Sarana"><span>Sarana</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="grup">
+        <legend>Provinsi</legend>
+        <input type="search" id="cariProv" placeholder="Cari provinsi" aria-label="Cari provinsi">
+        <div class="mini-aksi">
+          <button type="button" class="tautan" id="provSemua">Pilih yang tampil</button>
+          <button type="button" class="tautan" id="provKosong">Kosongkan</button>
+        </div>
+        <div class="daftar" id="listProv"></div>
+        <p class="bantu" id="bantuProv">Tidak ada yang dicentang = semua provinsi.</p>
+      </fieldset>
+
+      <fieldset class="grup" id="grupRuang">
+        <legend>Ruangan</legend>
+        <div class="mini-aksi">
+          <button type="button" class="tautan" id="ruangKosong">Kosongkan</button>
+        </div>
+        <div class="daftar" id="listRuang"></div>
+      </fieldset>
+
+      <fieldset class="grup">
+        <legend>Golongan harga (juta rupiah)</legend>
+        <input type="text" id="edges" inputmode="decimal" aria-label="Batas golongan harga dalam juta rupiah" autocomplete="off">
+        <p class="bantu">Pisahkan dengan koma. Contoh: <code>10, 50, 120</code> membuat &lt;10, 10–50, 50–120, ≥120 jt.</p>
+        <div class="preset">
+          <button type="button" class="chip" data-edges="10,30,50,100,250,500,1000">Standar</button>
+          <button type="button" class="chip" data-edges="10,50,120">Tiga lapis</button>
+          <button type="button" class="chip" data-edges="25,100,500">Kasar</button>
+        </div>
+      </fieldset>
+
+      <fieldset class="grup">
+        <legend>Hitung sebaran</legend>
+        <div class="segmen" id="ukur" role="radiogroup" aria-label="Satuan hitung">
+          <label><input type="radio" name="ukur" value="usulan" checked><span>Per usulan</span></label>
+          <label><input type="radio" name="ukur" value="unit"><span>Per unit</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="grup">
+        <legend>Harga produk sendiri</legend>
+        <div class="segmen" id="pajak" role="radiogroup" aria-label="Basis harga produk sendiri">
+          <label><input type="radio" name="pajak" value="pajak" checked><span>Dengan pajak</span></label>
+          <label><input type="radio" name="pajak" value="dpp"><span>Sebelum pajak</span></label>
+        </div>
+      </fieldset>
+
+      <button type="button" class="tautan reset" id="btnReset">Atur ulang semua filter</button>
+    </details>
+  </aside>
+
+  <main class="isi" id="isi">
+    <div class="ringkas" id="ringkas" aria-live="polite"></div>
+    <div id="chipAktif" class="chip-aktif"></div>
+
+    <div class="bar">
+      <div class="tab" role="tablist" aria-label="Tampilan">
+        <button type="button" role="tab" data-tab="produk" aria-selected="true">Per produk</button>
+        <button type="button" role="tab" data-tab="ruangan" aria-selected="false">Per ruangan</button>
+        <button type="button" role="tab" data-tab="data" aria-selected="false">Data rinci</button>
+      </div>
+      <div class="alat" id="alat">
+        <input type="search" id="cari" placeholder="Cari produk atau RS" aria-label="Cari produk atau RS">
+        <label class="cek" id="lblGap"><input type="checkbox" id="gap"><span>Belum ada produk kami</span></label>
+        <label class="pilih">
+          <span>Urutkan</span>
+          <select id="urut">
+            <option value="rs">Jumlah RS</option>
+            <option value="qty">Jumlah unit</option>
+            <option value="med">Harga tengah</option>
+            <option value="nilai">Total nilai</option>
+            <option value="nama">Nama A–Z</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <div id="panel"></div>
+  </main>
+</div>
+
+<dialog id="dlgBagikan" aria-labelledby="judulBagikan">
+  <form method="dialog">
+    <h2 id="judulBagikan">Bagikan tampilan ini</h2>
+    <p class="bantu">Kedua tautan membawa filter yang sedang aktif.</p>
+    <label class="tautan-blok">
+      <span>Tautan lihat saja</span>
+      <input type="text" id="urlLihat" readonly>
+      <button type="button" class="btn" data-salin="urlLihat">Salin</button>
+    </label>
+    <p class="bantu">Penerima melihat hasilnya tanpa panel filter dan tombol ekspor. Ini bukan pengaman: siapa pun yang membuka halaman ini tetap bisa melihat semua data. Untuk pembatasan, kirim file Excel.</p>
+    <label class="tautan-blok">
+      <span>Tautan dengan filter</span>
+      <input type="text" id="urlBiasa" readonly>
+      <button type="button" class="btn" data-salin="urlBiasa">Salin</button>
+    </label>
+    <div class="dlg-aksi">
+      <button type="button" class="btn" id="btnExcel2">Unduh Excel</button>
+      <button class="btn btn-utama" value="tutup">Selesai</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="vendor/papaparse.min.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="js/config.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
