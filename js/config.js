@@ -10,11 +10,11 @@
  */
 window.RAB_CONFIG = {
   // sheet Data_Bersih (hasil Tahap 2) di spreadsheet RAB
-  dataUrl: '',
+  dataUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRUSRoqPP64H98mmCEJia1_iOZn_M1bECuunYhEABhnlTxnncF0chztujUigauQjoqKBIxD9cZyyBhL/pub?gid=1871684607&single=true&output=csv',
   // sheet produk sendiri (INAPROC_SINKO_PRIMA_ALLOY) di spreadsheet katalog
-  produkUrl: '',
+  produkUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRZO8G_32v79K4GqRfamP-zmRjhteMEYWZ3zfDbZYOYxrIDQBjNBfswyn0x_gAyzFU7J0PMGmh18nHC/pub?gid=985356723&single=true&output=csv',
   // sheet Peta_Banding (opsional): kolom "Produk Baku" dan "Produk Sendiri" (isi Nama_Produk persis)
-  petaUrl: '',
+  petaUrl: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRUSRoqPP64H98mmCEJia1_iOZn_M1bECuunYhEABhnlTxnncF0chztujUigauQjoqKBIxD9cZyyBhL/pub?gid=340645872&single=true&output=csv',
 
   // berkas contoh bila URL di atas kosong atau gagal dimuat
   contoh: {
