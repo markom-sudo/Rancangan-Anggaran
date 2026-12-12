@@ -6,15 +6,6 @@ var $$ = function (s, r) { return Array.prototype.slice.call((r || document).que
 
 /* ---------------- util ---------------- */
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-function num(v) {
-  if (typeof v === 'number') return v;
-  var s = String(v == null ? '' : v).trim();
-  if (!s) return 0;
-  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
-  s = s.replace(/[^\d,.-]/g, '');
-  if (/,\d{1,2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/[.,]/g, '');
-  return Number(s) || 0;
-}
 var nf = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 });
 var ni = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
 function rp(v) {
@@ -51,39 +42,47 @@ function parseEdges(txt) {
   return a.length ? a.slice(0, 10) : null;
 }
 function ramp(i, n) { return 'var(--b' + Math.min(7, Math.round(n <= 1 ? 3 : i * 7 / (n - 1))) + ')'; }
+function tgl(iso) { try { return new Date(iso).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return ''; } }
+function banyak(a, n) { n = n || 3; return a.length > n ? a.slice(0, n).join(', ') + ' +' + (a.length - n) : a.join(', '); }
+function angka(v, min, max, def) { var x = Number(v); if (!isFinite(x)) return def; return Math.min(max, Math.max(min, x)); }
 
 /* ---------------- state ---------------- */
+var FK = ['prov', 'rs', 'ruang', 'produk'];                    // dimensi filter (sama dengan nama kolom baris data)
+var DDJ = { prov: 'Provinsi', rs: 'Satuan kerja / RS', ruang: 'Ruangan', produk: 'Produk' };
+var INT = false, SESI = null, TOKEN = null, META = null, CAKUPAN = null;
 var S = {
-  jenis: 'Alat Kesehatan', prov: [], ruang: [], q: '', gap: false, urut: 'rs',
-  edges: CFG.batasHargaAwal.slice(), ukur: 'usulan', pajak: 'pajak',
-  tab: 'produk', buka: null, khusus: {}, peta: {}, lihat: false, band: null
+  jenis: 'Alat Kesehatan', prov: [], rs: [], ruang: [], produk: [], q: '', gap: false, urut: 'rs',
+  edges: CFG.batasHargaAwal.slice(), ukur: 'usulan', pajak: 'pajak', tab: 'produk', buka: null, khusus: {}, band: null,
+  st: '', tol: 10, menang: 15, minrs: 3, ps: 'estimasi'
 };
-var DATA = [], PRODUK = [], PETA_SHEET = {}, SAMPLE = false;
-var tampil = { produk: 60, data: 200 };
+var SH = { jenis: [], prov: [], rs: [], ruang: [], produk: [] };   // cakupan yang sedang disusun di dialog Bagikan
+var DATA = [], PRODUK = [], PETA = {}, REV = null, ADA_JENIS = [];
+var tampil = { produk: 60, data: 200, peluang: 60 };
 
+function enc(s) { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function dec(s) { var b = s.replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '='; return decodeURIComponent(escape(atob(b))); }
 function simpanHash() {
   var o = {
-    j: S.jenis, p: S.prov, r: S.ruang, q: S.q, g: S.gap ? 1 : 0, u: S.urut, e: S.edges, k: S.ukur, x: S.pajak,
-    t: S.tab, b: S.buka, kh: S.khusus, pt: S.peta
+    j: S.jenis, p: S.prov, s: S.rs, r: S.ruang, pr: S.produk, q: S.q, g: S.gap ? 1 : 0, u: S.urut, e: S.edges, k: S.ukur, x: S.pajak,
+    t: S.tab, b: S.buka, kh: S.khusus, st: S.st, tl: S.tol, mn: S.menang, mr: S.minrs
   };
-  try {
-    var js = JSON.stringify(o);
-    history.replaceState(null, '', '#s=' + btoa(unescape(encodeURIComponent(js))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') + (S.lihat ? '&lihat=1' : ''));
-  } catch (e) { /* abaikan */ }
+  var parts = [];
+  if (TOKEN) parts.push('t=' + TOKEN);
+  parts.push('s=' + enc(JSON.stringify(o)));
+  try { history.replaceState(null, '', '#' + parts.join('&')); } catch (e) { /* abaikan */ }
 }
 function bacaHash() {
   var h = location.hash.slice(1);
-  if (/(^|&)lihat=1/.test(h)) S.lihat = true;
+  var t = h.match(/(?:^|&)t=(B[0-9a-f]{40})/);
+  if (t) TOKEN = t[1];
   var m = h.match(/(?:^|&)s=([^&]+)/);
   if (!m) return;
   try {
-    var b = m[1].replace(/-/g, '+').replace(/_/g, '/');
-    while (b.length % 4) b += '=';
-    var o = JSON.parse(decodeURIComponent(escape(atob(b))));
+    var o = JSON.parse(dec(m[1]));
+    function arr(x) { return Array.isArray(x) ? x.map(String) : []; }
     if (o.j) S.jenis = o.j;
-    if (o.p) S.prov = o.p;
-    if (o.r) S.ruang = o.r;
-    if (o.q) S.q = o.q;
+    S.prov = arr(o.p); S.rs = arr(o.s); S.ruang = arr(o.r); S.produk = arr(o.pr);
+    if (o.q) S.q = String(o.q);
     S.gap = !!o.g;
     if (o.u) S.urut = o.u;
     if (o.e && o.e.length) S.edges = o.e;
@@ -92,57 +91,43 @@ function bacaHash() {
     if (o.t) S.tab = o.t;
     if (o.b) S.buka = o.b;
     if (o.kh) S.khusus = o.kh;
-    if (o.pt) S.peta = o.pt;
+    if (o.st) S.st = o.st;
+    S.tol = angka(o.tl, 0, 50, 10); S.menang = angka(o.mn, 1, 100, 15); S.minrs = angka(o.mr, 1, 100, 3);
   } catch (e) { /* tautan rusak: pakai bawaan */ }
 }
-function bangunUrl(lihat) {
-  simpanHash();
-  var base = location.href.split('#')[0];
-  var h = location.hash.replace(/&lihat=1/, '');
-  return base + h + (lihat ? '&lihat=1' : '');
-}
 
-/* ---------------- muat data ---------------- */
-function ambilCsv(url) {
-  return fetch(url, { cache: 'no-store' }).then(function (r) {
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.text();
-  }).then(function (t) {
-    if (/^\s*<!doctype html|^\s*<html/i.test(t)) throw new Error('bukan CSV (sheet belum dipublikasikan?)');
-    return Papa.parse(t, { header: true, skipEmptyLines: true }).data;
-  });
+/* ---------------- API ---------------- */
+function api(aksi, isi) {
+  if (!CFG.apiUrl) return Promise.reject(new Error('apiUrl belum diisi di js/config.js'));
+  var body = Object.assign({ aksi: aksi }, isi || {});
+  return fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function (j) {
+      if (!j.ok) { var e = new Error(j.pesan || 'Gagal'); e.kode = j.kode; throw e; }
+      return j;
+    });
 }
-function muat(urlUtama, contoh, nama) {
-  if (!urlUtama) return ambilCsv(contoh).then(function (d) { return { rows: d, contoh: true }; });
-  return ambilCsv(urlUtama).then(function (d) { return { rows: d, contoh: false }; }).catch(function (e) {
-    banner('Sheet "' + nama + '" gagal dimuat (' + e.message + '). Memakai data contoh.');
-    return ambilCsv(contoh).then(function (d) { return { rows: d, contoh: true }; });
-  });
+function galatApi(e) {
+  if (e.kode === 'sesi') { SESI = null; sessionStorage.removeItem('rab_sesi'); tampilMasuk(e.message); return; }
+  banner(e.message);
 }
 function banner(t) { var b = $('#banner'); b.textContent = t; b.hidden = !t; }
 
-function normData(rows) {
-  return rows.map(function (r) {
-    var q = num(r['Qty']), h = num(r['Harga Satuan']);
+/* ---------------- normalisasi data ---------------- */
+function normData(j) {
+  var k = {};
+  j.kolom.forEach(function (n, i) { k[n] = i; });
+  return j.baris.map(function (r) {
+    var q = Number(r[k.qty]) || 0, h = Number(r[k.harga]) || 0, id = String(r[k.id] || '');
     return {
-      id: r['FileID'], rs: (r['RS'] || '').trim(), prov: (r['Provinsi'] || '').trim(), kab: r['Kab/Kota'] || '',
-      jenis: r['Jenis'] || 'Alat Kesehatan', ruang: r['Ruangan Baku'] || '(Tanpa ruangan)', sub: r['Sub Bagian'] || '',
-      produk: (r['Produk Baku'] || r['Produk Asal'] || '').trim(), asal: r['Produk Asal'] || '', qty: q,
-      satuan: r['Satuan Baku'] || r['Satuan Asal'] || '', harga: h, total: q * h, link: r['Link'] || '', penyedia: r['Penyedia'] || ''
+      id: id, kode: id.slice(0, 6).toUpperCase(), rs: r[k.rs], prov: r[k.prov], kab: r[k.kab], jenis: r[k.jenis], ruang: r[k.ruang],
+      sub: r[k.sub], produk: r[k.produk], asal: r[k.asal], qty: q, satuan: r[k.satuan], harga: h, total: q * h,
+      link: r[k.link], penyedia: r[k.penyedia], ket: r[k.ket], tab: r[k.tab], baris: r[k.baris]
     };
-  }).filter(function (x) { return x.produk && x.rs; });
-}
-function normProduk(rows) {
-  return rows.map(function (r) {
-    return {
-      id: r['ID_Produk'], nama: (r['Nama_Produk'] || '').trim(), status: r['Status'] || '', kat: r['Kategori'] || '',
-      dpp: num(r['Harga_Sebelum_Pajak']), pajak: num(r['Harga_Termasuk_Pajak']), merek: r['Merek'] || '',
-      stok: num(r['Akumulasi_Stok']), tkdn: r['TKDN'] || '', gambar: r['URL_Gambar'] || '', url: r['URL_Produk'] || ''
-    };
-  }).filter(function (x) { return x.nama; });
+  });
 }
 
-/* ---------------- pencocokan produk sendiri ---------------- */
+/* ---------------- pencocokan produk sendiri (hanya mode internal) ---------------- */
 var STOP = new Set(['elitech', 'dengan', 'with', 'set', 'unit', 'tipe', 'type', 'for', 'and', 'dan', 'the', 'of', 'logo', 'medical', 'untuk', 'pro']);
 var SIN = { pasien: 'patient', infus: 'infusion', infuse: 'infusion', timbangan: 'scale', bayi: 'baby', anestesi: 'anesthesia', anesthesi: 'anesthesia', mesin: 'machine', lampu: 'lamp', operasi: 'operating', meja: 'table', jantung: 'cardiac' };
 function toks(s) {
@@ -156,7 +141,7 @@ function otomatis(namaBaku) {
   if (t.length) {
     var perlu = Math.max(1, Math.ceil(t.length * 0.67));
     PRODUK.forEach(function (p) {
-      if (CFG.kategoriDiabaikan.indexOf(p.kat) >= 0 || !p.pajak && !p.dpp) return;
+      if (CFG.kategoriDiabaikan.indexOf(p.kat) >= 0 || (!p.pajak && !p.dpp)) return;
       var pt = p._t || (p._t = toks(p.nama)), set = new Set(pt), hit = 0;
       t.forEach(function (w) { if (set.has(w)) hit++; });
       if (hit >= perlu) out.push({ p: p, skor: hit / t.length - (pt.length - hit) * 0.01 });
@@ -166,24 +151,43 @@ function otomatis(namaBaku) {
   return cacheMatch[namaBaku] = out.slice(0, 8).map(function (x) { return x.p; });
 }
 function cocok(namaBaku) {  // -> {daftar, manual}
-  var man = S.peta[namaBaku] || (PETA_SHEET[namaBaku] && PETA_SHEET[namaBaku].length ? PETA_SHEET[namaBaku] : null);
-  if (man) {
+  var man = PETA[namaBaku];
+  if (man && man.length) {
     var by = {};
     PRODUK.forEach(function (p) { by[p.nama] = p; });
     return { daftar: man.map(function (n) { return by[n]; }).filter(Boolean), manual: true };
   }
   return { daftar: otomatis(namaBaku), manual: false };
 }
+function bangunRev() {      // produk sendiri -> daftar produk baku yang cocok
+  REV = {};
+  uniq(DATA.filter(function (r) { return r.jenis === 'Alat Kesehatan'; }).map(function (r) { return r.produk; })).forEach(function (b) {
+    cocok(b).daftar.forEach(function (p) { (REV[p.nama] || (REV[p.nama] = [])).push(b); });
+  });
+}
+function simpanPeta(baku, list) {
+  if (list.length) PETA[baku] = list; else delete PETA[baku];
+  REV = null;
+  render();
+  api('peta_simpan', { sesi: SESI, baku: baku, daftar: list }).catch(function (e) {
+    if (e.kode === 'sesi') galatApi(e); else banner('Pemetaan belum tersimpan di Sheet: ' + e.message);
+  });
+}
 
 /* ---------------- olah data ---------------- */
+function lolos(r, abaikan) {
+  if (r.jenis !== S.jenis) return false;
+  for (var i = 0; i < FK.length; i++) {
+    var k = FK[i];
+    if (k !== abaikan && S[k].length && S[k].indexOf(r[k]) < 0) return false;
+  }
+  return true;
+}
 function baris() {
   var q = S.q.trim().toLowerCase();
   return DATA.filter(function (r) {
-    if (r.jenis !== S.jenis) return false;
-    if (S.prov.length && S.prov.indexOf(r.prov) < 0) return false;
-    if (S.ruang.length && S.ruang.indexOf(r.ruang) < 0) return false;
-    if (q && (r.produk + ' ' + r.asal + ' ' + r.rs).toLowerCase().indexOf(q) < 0) return false;
-    return true;
+    if (!lolos(r)) return false;
+    return !q || (r.produk + ' ' + r.asal + ' ' + r.rs).toLowerCase().indexOf(q) >= 0;
   });
 }
 function edgesUntuk(nama) { return S.khusus[nama] || S.edges; }
@@ -193,7 +197,7 @@ function agregat(rows) {
     var a = g[r.produk] || (g[r.produk] = { nama: r.produk, rows: [], rs: new Set(), qty: 0, nilai: 0, hg: [] });
     a.rows.push(r); a.rs.add(r.rs); a.qty += r.qty; a.nilai += r.total; if (r.harga > 0) a.hg.push(r.harga);
   });
-  var out = Object.keys(g).map(function (k) {
+  return Object.keys(g).map(function (k) {
     var a = g[k], e = edgesUntuk(a.nama);
     a.edges = e;
     a.band = []; for (var i = 0; i <= e.length; i++) a.band.push(0);
@@ -203,7 +207,6 @@ function agregat(rows) {
     a.med = median(a.hg);
     return a;
   });
-  return out;
 }
 function urutkan(list) {
   var k = S.urut;
@@ -216,32 +219,67 @@ function urutkan(list) {
   });
   return list;
 }
+function sumberHtml(r) {
+  var kode = 'RAB ' + esc(r.kode);
+  var k = INT && r.id
+    ? '<a class="kode" target="_blank" rel="noopener" href="https://drive.google.com/open?id=' + encodeURIComponent(r.id) + '" title="Buka file RAB asli">' + kode + '</a>'
+    : '<span class="kode">' + kode + '</span>';
+  return k + '<div class="kecil">' + esc((r.tab ? 'tab ' + r.tab : '') + (r.baris ? ', baris ' + r.baris : '')) + '</div>';
+}
+
+/* ---------------- dropdown centang ---------------- */
+function ddBangun(host) {
+  var k = host.dataset.dd.split('.')[1], j = DDJ[k];
+  host.innerHTML = '<details class="dd"><summary><span>' + esc(j) + '</span><b data-info></b></summary><div class="dd-isi">' +
+    '<input type="search" data-ddcari placeholder="Cari…" aria-label="Cari ' + esc(j) + '">' +
+    '<div class="mini-aksi"><button type="button" class="tautan" data-ddsemua>Pilih yang tampil</button><button type="button" class="tautan" data-ddkosong>Kosongkan</button></div>' +
+    '<div class="daftar" data-list></div></div></details>';
+}
+function ddOpsi(sc, key) {
+  var st = sc === 'S' ? S : SH, m = {};
+  DATA.forEach(function (r) {
+    if (sc === 'S' ? r.jenis !== S.jenis : (!SH.jenis.length || SH.jenis.indexOf(r.jenis) < 0)) return;
+    var ok = true;
+    for (var i = 0; i < FK.length; i++) {
+      var k = FK[i];
+      if (k !== key && st[k].length && st[k].indexOf(r[k]) < 0) { ok = false; break; }
+    }
+    m[r[key]] = (m[r[key]] || 0) + (ok ? 1 : 0);
+  });
+  return Object.keys(m).sort(function (a, b) { return a.localeCompare(b); }).map(function (v) { return { v: v, n: m[v] }; });
+}
+function ddPerbarui(host) {
+  if (!host.firstChild) ddBangun(host);
+  var p = host.dataset.dd.split('.'), st = p[0] === 'S' ? S : SH, k = p[1], sel = st[k];
+  var cari = $('[data-ddcari]', host).value.trim().toLowerCase();
+  var vis = ddOpsi(p[0], k).filter(function (o) { return !cari || o.v.toLowerCase().indexOf(cari) >= 0; });
+  host._vis = vis.map(function (o) { return o.v; });
+  $('[data-list]', host).innerHTML = vis.length ? vis.map(function (o) {
+    return '<label><input type="checkbox" data-ddv="' + esc(o.v) + '"' + (sel.indexOf(o.v) >= 0 ? ' checked' : '') + '><span>' + esc(o.v) + '</span><span class="n">' + o.n + '</span></label>';
+  }).join('') : '<div class="kosong">Tidak ada yang cocok.</div>';
+  $('[data-info]', host).textContent = sel.length ? sel.length + ' dipilih' : 'Semua';
+}
+function ddUbah(host, fn) {
+  var p = host.dataset.dd.split('.');
+  fn(p[0] === 'S' ? S[p[1]] : SH[p[1]]);
+  if (p[0] === 'S') { S.buka = null; S.band = null; tampil.produk = 60; tampil.data = 200; tampil.peluang = 60; render(); } else renderBagikan();
+}
 
 /* ---------------- render: filter ---------------- */
-function hitung(rows, key) { var m = {}; rows.forEach(function (r) { m[r[key]] = (m[r[key]] || 0) + 1; }); return m; }
 function renderFilter() {
-  var dasar = DATA.filter(function (r) { return r.jenis === S.jenis; });
-  var cp = hitung(S.ruang.length ? dasar.filter(function (r) { return S.ruang.indexOf(r.ruang) >= 0; }) : dasar, 'prov');
-  var cari = $('#cariProv').value.trim().toLowerCase();
-  var provs = Object.keys(hitung(dasar, 'prov')).sort().filter(function (p) { return !cari || p.toLowerCase().indexOf(cari) >= 0; });
-  $('#listProv').innerHTML = provs.length ? provs.map(function (p) {
-    return '<label><input type="checkbox" data-prov="' + esc(p) + '"' + (S.prov.indexOf(p) >= 0 ? ' checked' : '') + '><span>' + esc(p) + '</span><span class="n">' + (cp[p] || 0) + '</span></label>';
-  }).join('') : '<div class="kosong">Tidak ada provinsi yang cocok.</div>';
-  var cr = hitung(S.prov.length ? dasar.filter(function (r) { return S.prov.indexOf(r.prov) >= 0; }) : dasar, 'ruang');
-  var rooms = Object.keys(hitung(dasar, 'ruang')).sort();
-  $('#listRuang').innerHTML = rooms.map(function (p) {
-    return '<label><input type="checkbox" data-ruang="' + esc(p) + '"' + (S.ruang.indexOf(p) >= 0 ? ' checked' : '') + '><span>' + esc(p) + '</span><span class="n">' + (cr[p] || 0) + '</span></label>';
-  }).join('');
-  $('#bantuProv').textContent = S.prov.length ? S.prov.length + ' provinsi dipilih.' : 'Tidak ada yang dicentang = semua provinsi.';
+  $$('#filter [data-dd]').forEach(ddPerbarui);
   $('#edges').value = S.edges.join(', ');
-  $$('input[name=jenis]').forEach(function (i) { i.checked = i.value === S.jenis; });
+  $$('input[name=jenis]').forEach(function (i) {
+    i.checked = i.value === S.jenis;
+    i.closest('label').style.display = ADA_JENIS.indexOf(i.value) >= 0 ? '' : 'none';
+  });
   $$('input[name=ukur]').forEach(function (i) { i.checked = i.value === S.ukur; });
   $$('input[name=pajak]').forEach(function (i) { i.checked = i.value === S.pajak; });
-  $('#cari').value = S.q; $('#gap').checked = S.gap; $('#urut').value = S.urut;
-  $('#lblGap').style.display = S.jenis === 'Alat Kesehatan' && S.tab === 'produk' ? '' : 'none';
-  $('#grupRuang').style.display = '';
+  $('#cari').value = S.q; $('#gap').checked = S.gap;
+  $('#lblGap').style.display = INT && S.jenis === 'Alat Kesehatan' && S.tab === 'produk' ? '' : 'none';
+  $('#lblUrut').style.display = S.tab === 'produk' ? '' : 'none';
+  $('#urut').value = S.urut;
   $$('.tab button').forEach(function (b) { b.setAttribute('aria-selected', b.dataset.tab === S.tab ? 'true' : 'false'); });
-  $('#urut').parentNode.style.display = S.tab === 'produk' ? '' : 'none';
 }
 
 /* ---------------- render: ringkasan ---------------- */
@@ -254,12 +292,10 @@ function renderRingkas(rows) {
   function k(b, s) { return '<div><b>' + b + '</b><span>' + s + '</span></div>'; }
   $('#ringkas').innerHTML = k(ni.format(rs.size), 'RS') + k(ni.format(prov.size), 'provinsi') + k(ni.format(prod.size), 'produk baku') +
     k(ni.format(rows.length), 'usulan') + k(ni.format(qty), 'unit') + k(rp(nilai), 'total nilai');
-  var c = [];
-  if (S.prov.length) c.push('Provinsi: ' + (S.prov.length > 3 ? S.prov.slice(0, 3).join(', ') + ' +' + (S.prov.length - 3) : S.prov.join(', ')));
-  if (S.ruang.length) c.push('Ruangan: ' + (S.ruang.length > 3 ? S.ruang.slice(0, 3).join(', ') + ' +' + (S.ruang.length - 3) : S.ruang.join(', ')));
+  var c = [S.jenis];
+  FK.forEach(function (key) { if (S[key].length) c.push(DDJ[key] + ': ' + banyak(S[key])); });
   if (S.q) c.push('Cari: ' + S.q);
-  if (S.gap && S.jenis === 'Alat Kesehatan') c.push('Belum ada produk kami');
-  c.unshift(S.jenis);
+  if (INT && S.gap && S.jenis === 'Alat Kesehatan' && S.tab === 'produk') c.push('Belum ada produk kami');
   $('#chipAktif').innerHTML = c.map(function (x) { return '<span class="c">' + esc(x) + '</span>'; }).join('');
 }
 
@@ -290,16 +326,16 @@ function tangga(a, besar, pinsData) {
 function pinsDari(namaBaku) {
   return cocok(namaBaku).daftar.map(function (p) { return { nama: p.nama, h: hargaSendiri(p) }; }).filter(function (p) { return p.h > 0; });
 }
+function punyaKatalog() { return INT && S.jenis === 'Alat Kesehatan' && PRODUK.length > 0; }
 
 /* ---------------- render: tab produk ---------------- */
 function renderProduk(rows) {
-  var list = agregat(rows);
-  var punyaKatalog = S.jenis === 'Alat Kesehatan' && PRODUK.length > 0;
-  list.forEach(function (a) { a.n = punyaKatalog ? cocok(a.nama).daftar.length : 0; });
-  if (S.gap && punyaKatalog) list = list.filter(function (a) { return a.n === 0; });
+  var list = agregat(rows), pk = punyaKatalog();
+  list.forEach(function (a) { a.n = pk ? cocok(a.nama).daftar.length : 0; });
+  if (S.gap && pk) list = list.filter(function (a) { return a.n === 0; });
   urutkan(list);
-  if (!list.length) { $('#panel').innerHTML = '<div class="kosong-besar"><b>Tidak ada produk yang cocok</b>Longgarkan filter provinsi, ruangan, atau kata pencarian.</div>'; return; }
-  var tot = rows.length ? 1 : 0, bagian = list.slice(0, tampil.produk);
+  if (!list.length) { $('#panel').innerHTML = '<div class="kosong-besar"><b>Tidak ada produk yang cocok</b>Longgarkan filter atau kata pencarian.</div>'; return; }
+  var bagian = list.slice(0, tampil.produk);
   var h = '<div class="kepala-produk"><span>Produk</span><span class="num">RS</span><span class="num">Unit</span><span class="k4">Harga min – tengah – maks</span><span class="k5">Sebaran per golongan harga' + (S.ukur === 'unit' ? ' (unit)' : '') + '</span></div>';
   bagian.forEach(function (a) {
     var terbuka = S.buka === a.nama;
@@ -307,17 +343,17 @@ function renderProduk(rows) {
       '<div class="nama">' + esc(a.nama) + (a.n ? '<br><span class="lencana">' + a.n + ' produk kami</span>' : '') + '</div>' +
       '<div class="num">' + a.rs.size + '</div><div class="num">' + ni.format(a.qty) + '</div>' +
       '<div class="rentang">' + (a.min ? rp(a.min) + ' – ' + rp(a.max) + '<small>tengah ' + rp(a.med) + '</small>' : '-') + '</div>' +
-      '<div>' + tangga(a, false, punyaKatalog ? pinsDari(a.nama) : []) + '</div></summary>' +
-      '<div class="detail" data-detail="1">' + (terbuka ? detail(a, punyaKatalog) : '') + '</div></details>';
+      '<div>' + tangga(a, false, pk ? pinsDari(a.nama) : []) + '</div></summary>' +
+      '<div class="detail" data-detail="1">' + (terbuka ? detail(a, pk) : '') + '</div></details>';
   });
   if (list.length > bagian.length) h += '<button type="button" class="btn lanjut" id="lanjutProduk">Tampilkan ' + Math.min(60, list.length - bagian.length) + ' lagi (sisa ' + (list.length - bagian.length) + ')</button>';
   $('#panel').innerHTML = h;
 }
-function detail(a, punyaKatalog) {
+function detail(a, pk) {
   var rows = a.rows.slice().sort(function (x, y) { return y.harga - x.harga; });
   var lab = bandLabels(a.edges);
   var tampilRows = S.band === null ? rows : rows.filter(function (r) { return r.harga > 0 && bandIdx(r.harga, a.edges) === S.band; });
-  var c = punyaKatalog ? cocok(a.nama) : { daftar: [], manual: false };
+  var c = pk ? cocok(a.nama) : { daftar: [], manual: false };
   var pins = c.daftar.map(function (p) { return { nama: p.nama, h: hargaSendiri(p) }; }).filter(function (p) { return p.h > 0; });
   var h = '<section><h3>Sebaran harga usulan' + (S.band !== null ? ' · golongan ' + esc(lab[S.band]) : '') + '</h3>' + tangga(a, true, pins) +
     '<p class="bantu">Klik batang untuk menyaring daftar usulan di bawah' + (pins.length ? '. Penanda kuning = harga produk kami.' : '.') + '</p></section>';
@@ -325,9 +361,9 @@ function detail(a, punyaKatalog) {
     '<div><b>' + rp(a.min) + '</b>harga terendah</div><div><b>' + rp(a.med) + '</b>harga tengah</div><div><b>' + rp(a.max) + '</b>harga tertinggi</div><div><b>' + rp(a.nilai) + '</b>total nilai</div></section>';
   h += '<section class="khusus khusus-edit"><label>Golongan khusus produk ini (jt): <input type="text" data-khusus="' + esc(a.nama) + '" value="' + esc(S.khusus[a.nama] ? S.khusus[a.nama].join(', ') : '') + '" placeholder="' + esc(S.edges.join(', ')) + '"></label>' +
     (S.khusus[a.nama] ? '<button type="button" class="tautan" data-hapus-khusus="' + esc(a.nama) + '">Pakai golongan umum</button>' : '') + '</section>';
-  if (S.jenis === 'Alat Kesehatan') {
-    h += '<section><h3>Perbandingan dengan produk sendiri' + (c.manual ? '<span class="tag">pilihan manual</span>' : '<span class="tag">cocok otomatis</span>') + '</h3>';
-    if (!PRODUK.length) h += '<p class="kosong-info">Daftar produk sendiri belum dimuat.</p>';
+  if (INT && S.jenis === 'Alat Kesehatan') {
+    h += '<section><h3>Perbandingan dengan produk sendiri<span class="tag">' + (c.manual ? 'pilihan manual' : 'cocok otomatis') + '</span></h3>';
+    if (!PRODUK.length) h += '<p class="kosong-info">Daftar produk sendiri kosong.</p>';
     else {
       if (c.daftar.length) {
         h += '<table class="banding"><thead><tr><th>Produk kami</th><th class="num">Harga</th><th>Golongan</th><th class="num">Usulan RS ≥ harga kami</th><th></th></tr></thead><tbody>';
@@ -342,14 +378,14 @@ function detail(a, punyaKatalog) {
       } else h += '<p class="kosong-info">Belum ada produk kami yang cocok. Pilih manual di bawah bila ada.</p>';
       h += '<div class="pilih-sendiri"><select data-tambah="' + esc(a.nama) + '" aria-label="Tambah produk sendiri"><option value="">Tambah produk sendiri…</option>' +
         PRODUK.filter(function (p) { return CFG.kategoriDiabaikan.indexOf(p.kat) < 0; }).map(function (p) { return '<option value="' + esc(p.nama) + '">' + esc(p.nama) + '</option>'; }).join('') + '</select>' +
-        (c.manual ? '<button type="button" class="tautan" data-auto="' + esc(a.nama) + '">Kembali ke otomatis</button>' : '') +
-        (S.peta[a.nama] ? '<button type="button" class="tautan" data-salin-peta="1">Salin pemetaan untuk Sheet</button>' : '') + '</div>';
+        (c.manual ? '<button type="button" class="tautan" data-auto="' + esc(a.nama) + '">Kembali ke otomatis</button>' : '') + '</div>' +
+        '<p class="bantu">Pilihan manual tersimpan di sheet Peta_Banding dan berlaku untuk semua.</p>';
     }
     h += '</section>';
   }
-  h += '<section><h3>Daftar usulan (' + tampilRows.length + ')</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Provinsi</th><th>Ruangan</th><th class="num">Qty</th><th class="num">Harga satuan</th><th>Golongan</th><th>Penyedia acuan</th></tr></thead><tbody>' +
+  h += '<section><h3>Daftar usulan (' + tampilRows.length + ')</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Provinsi</th><th>Ruangan</th><th class="num">Qty</th><th class="num">Harga satuan</th><th>Golongan</th><th>Penyedia acuan</th><th>Sumber RAB</th></tr></thead><tbody>' +
     tampilRows.slice(0, 200).map(function (r) {
-      return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + '</div></td><td>' + esc(r.prov) + '</td><td>' + esc(r.ruang) + (r.sub ? '<div class="kecil">' + esc(r.sub) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + esc(r.harga > 0 ? bandLabels(a.edges)[bandIdx(r.harga, a.edges)] : '-') + '</td><td>' + (r.link ? '<a href="' + esc(r.link) + '" target="_blank" rel="noopener">' + esc(r.penyedia || 'tautan') + '</a>' : esc(r.penyedia)) + '</td></tr>';
+      return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + '</div></td><td>' + esc(r.prov) + '</td><td>' + esc(r.ruang) + (r.sub ? '<div class="kecil">' + esc(r.sub) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + esc(r.harga > 0 ? bandLabels(a.edges)[bandIdx(r.harga, a.edges)] : '-') + '</td><td>' + (r.link ? '<a href="' + esc(r.link) + '" target="_blank" rel="noopener">' + esc(r.penyedia || 'tautan') + '</a>' : esc(r.penyedia)) + '</td><td>' + sumberHtml(r) + '</td></tr>';
     }).join('') + '</tbody></table></div>' + (tampilRows.length > 200 ? '<p class="bantu">Menampilkan 200 pertama. Unduh Excel untuk semuanya.</p>' : '') + '</section>';
   return h;
 }
@@ -374,19 +410,112 @@ function renderData(rows) {
   if (!rows.length) { $('#panel').innerHTML = '<div class="kosong-besar"><b>Tidak ada data</b>Longgarkan filter.</div>'; return; }
   var r2 = rows.slice().sort(function (a, b) { return a.prov.localeCompare(b.prov) || a.rs.localeCompare(b.rs) || a.ruang.localeCompare(b.ruang); });
   var bagian = r2.slice(0, tampil.data);
-  $('#panel').innerHTML = '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Provinsi</th><th>RS</th><th>Ruangan</th><th>Produk</th><th class="num">Qty</th><th class="num">Harga satuan</th><th class="num">Total</th><th>Golongan</th></tr></thead><tbody>' +
+  $('#panel').innerHTML = '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Provinsi</th><th>RS</th><th>Ruangan</th><th>Produk</th><th class="num">Qty</th><th class="num">Harga satuan</th><th class="num">Total</th><th>Golongan</th><th>Sumber RAB</th></tr></thead><tbody>' +
     bagian.map(function (r) {
-      return '<tr><td>' + esc(r.prov) + '</td><td>' + esc(r.rs) + '</td><td>' + esc(r.ruang) + '</td><td>' + esc(r.produk) + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td class="num">' + rpPenuh(r.total) + '</td><td>' + esc(r.harga > 0 ? bandLabels(S.edges)[bandIdx(r.harga, S.edges)] : '-') + '</td></tr>';
+      return '<tr><td>' + esc(r.prov) + '</td><td>' + esc(r.rs) + '</td><td>' + esc(r.ruang) + '</td><td>' + esc(r.produk) + (r.asal && r.asal !== r.produk ? '<div class="kecil">' + esc(r.asal) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td class="num">' + rpPenuh(r.total) + '</td><td>' + esc(r.harga > 0 ? bandLabels(S.edges)[bandIdx(r.harga, S.edges)] : '-') + '</td><td>' + sumberHtml(r) + '</td></tr>';
     }).join('') + '</tbody></table></div>' +
     (r2.length > bagian.length ? '<button type="button" class="btn lanjut" id="lanjutData">Tampilkan ' + Math.min(200, r2.length - bagian.length) + ' lagi (sisa ' + (r2.length - bagian.length) + ')</button>' : '');
 }
 
+/* ---------------- peluang (hanya mode internal) ---------------- */
+var STATUS = { ada: 'Ada pasar', kecil: 'Pasar kecil', mahal: 'Anggaran di bawah harga kami', tidak: 'Tidak ada pasar' };
+function peluang(rows) {
+  if (!REV) bangunRev();
+  var by = {}, out = [], batas = 1 - S.tol / 100;
+  rows.forEach(function (r) { if (r.jenis === 'Alat Kesehatan' && r.harga > 0) (by[r.produk] || (by[r.produk] = [])).push(r); });
+  PRODUK.forEach(function (p) {
+    if (CFG.kategoriDiabaikan.indexOf(p.kat) >= 0 || (p.status && p.status !== 'ACTIVE')) return;
+    var hk = hargaSendiri(p);
+    if (!hk) return;
+    var bakus = REV[p.nama] || [], all = [];
+    bakus.forEach(function (b) { (by[b] || []).forEach(function (r) { all.push(r); }); });
+    var ok = all.filter(function (r) { return r.harga >= hk * batas; });
+    var rsOk = new Set(ok.map(function (r) { return r.rs; }));
+    var unit = ok.reduce(function (a, r) { return a + r.qty; }, 0), potensi = unit * hk;
+    out.push({
+      p: p, hk: hk, bakus: bakus, all: all, ok: ok, rsAll: new Set(all.map(function (r) { return r.rs; })), rsOk: rsOk,
+      unit: unit, potensi: potensi, estimasi: potensi * S.menang / 100, med: median(all.map(function (r) { return r.harga; })),
+      status: !all.length ? 'tidak' : !ok.length ? 'mahal' : rsOk.size >= S.minrs ? 'ada' : 'kecil'
+    });
+  });
+  return out;
+}
+function renderPeluang(rows) {
+  if (S.jenis !== 'Alat Kesehatan') {
+    $('#panel').innerHTML = '<div class="kosong-besar"><b>Peluang dihitung untuk alat kesehatan</b>Ganti jenis ke Alat kesehatan.</div>'; return;
+  }
+  var list = peluang(rows), hit = { ada: 0, kecil: 0, mahal: 0, tidak: 0 };
+  list.forEach(function (x) { hit[x.status]++; });
+  var h = '<section class="par-peluang">' +
+    '<label>Toleransi harga (%)<input type="number" min="0" max="50" step="1" data-par="tol" value="' + S.tol + '"></label>' +
+    '<label>Perkiraan peluang menang (%)<input type="number" min="1" max="100" step="1" data-par="menang" value="' + S.menang + '"></label>' +
+    '<label>Minimal RS untuk "ada pasar"<input type="number" min="1" max="100" step="1" data-par="minrs" value="' + S.minrs + '"></label>' +
+    '<label>Urutkan<select data-par="ps"><option value="estimasi"' + (S.ps === 'estimasi' ? ' selected' : '') + '>Estimasi peluang</option><option value="potensi"' + (S.ps === 'potensi' ? ' selected' : '') + '>Potensi penuh</option><option value="rs"' + (S.ps === 'rs' ? ' selected' : '') + '>Jumlah RS</option><option value="nama"' + (S.ps === 'nama' ? ' selected' : '') + '>Nama A–Z</option></select></label></section>';
+  h += '<p class="cat-asumsi"><b>Cara membaca.</b> Usulan RS dianggap <b>terjangkau</b> bila harga satuannya ≥ harga kami dikurangi toleransi. <b>Potensi penuh</b> = unit usulan terjangkau × harga kami (bila semua dimenangkan). <b>Estimasi</b> = potensi × perkiraan peluang menang; angka itu asumsi Anda, bukan prediksi. Filter provinsi, ruangan, RS di sebelah kiri ikut menentukan hasil. Tiap produk dihitung terpisah, jadi angka antar produk tidak boleh dijumlahkan bila usulannya sama.</p>';
+  h += '<div class="kartu-status">' + ['ada', 'kecil', 'mahal', 'tidak'].map(function (k) {
+    return '<button type="button" class="kartu s-' + k + (S.st === k ? ' dipilih' : '') + '" data-st="' + k + '"><b>' + hit[k] + '</b><span>' + STATUS[k] + '</span></button>';
+  }).join('') + '</div>';
+  var tl = S.st ? list.filter(function (x) { return x.status === S.st; }) : list;
+  tl.sort(function (a, b) {
+    if (S.ps === 'nama') return a.p.nama.localeCompare(b.p.nama);
+    if (S.ps === 'rs') return b.rsOk.size - a.rsOk.size || b.potensi - a.potensi;
+    if (S.ps === 'potensi') return b.potensi - a.potensi;
+    return b.estimasi - a.estimasi || b.rsAll.size - a.rsAll.size;
+  });
+  if (!tl.length) h += '<div class="kosong-besar"><b>Tidak ada produk pada kelompok ini</b>Pilih kelompok lain atau longgarkan filter.</div>';
+  else {
+    h += '<div class="kepala-peluang"><span>Produk kami</span><span class="num">Harga kami</span><span class="num">RS terjangkau</span><span class="num">Usulan</span><span class="num">Potensi penuh</span><span class="num">Estimasi</span><span>Status</span></div>';
+    tl.slice(0, tampil.peluang).forEach(function (x) {
+      h += '<details class="baris-peluang" data-peluang="' + esc(x.p.nama) + '"><summary>' +
+        '<div class="nama">' + esc(x.p.nama) + '<small>stok ' + ni.format(x.p.stok) + (x.p.terjual ? ' · terjual ' + ni.format(x.p.terjual) : '') + '</small></div>' +
+        '<div class="num">' + rp(x.hk) + '</div><div class="num">' + x.rsOk.size + ' / ' + x.rsAll.size + '</div><div class="num">' + x.ok.length + ' / ' + x.all.length + '</div>' +
+        '<div class="num">' + rp(x.potensi) + '</div><div class="num">' + rp(x.estimasi) + '</div><div><span class="pil s-' + x.status + '">' + STATUS[x.status] + '</span></div></summary>' +
+        '<div class="detail" data-detail="1"></div></details>';
+    });
+    if (tl.length > tampil.peluang) h += '<button type="button" class="btn lanjut" id="lanjutPeluang">Tampilkan ' + Math.min(60, tl.length - tampil.peluang) + ' lagi (sisa ' + (tl.length - tampil.peluang) + ')</button>';
+  }
+  // permintaan yang belum punya produk kami
+  var gap = agregat(rows.filter(function (r) { return r.jenis === 'Alat Kesehatan'; })).filter(function (a) { return cocok(a.nama).daftar.length === 0; })
+    .sort(function (a, b) { return b.nilai - a.nilai; }).slice(0, 15);
+  if (gap.length) {
+    h += '<h3 class="sub-judul">Permintaan yang belum ada produk kami (15 nilai terbesar)</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk baku</th><th class="num">RS</th><th class="num">Unit</th><th class="num">Harga tengah</th><th class="num">Total nilai</th></tr></thead><tbody>' +
+      gap.map(function (a) { return '<tr><td>' + esc(a.nama) + '</td><td class="num">' + a.rs.size + '</td><td class="num">' + ni.format(a.qty) + '</td><td class="num">' + rp(a.med) + '</td><td class="num">' + rp(a.nilai) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+  }
+  $('#panel').innerHTML = h;
+}
+function detailPeluang(x) {
+  var by = {}, prov = {}, rsM = {};
+  x.all.forEach(function (r) { (by[r.produk] || (by[r.produk] = [])).push(r); });
+  x.ok.forEach(function (r) {
+    prov[r.prov] = (prov[r.prov] || 0) + r.qty * x.hk;
+    var o = rsM[r.rs] || (rsM[r.rs] = { rs: r.rs, prov: r.prov, qty: 0, harga: 0, kode: r.kode });
+    o.qty += r.qty; o.harga = Math.max(o.harga, r.harga);
+  });
+  var h = '';
+  if (!x.all.length) {
+    return '<p class="kosong-info">Tidak ada usulan RS yang cocok dengan produk ini pada filter saat ini. Bila Anda yakin ada pasarnya, periksa pemetaan produk baku (tab Per produk) atau longgarkan filter provinsi.</p>';
+  }
+  h += '<section><h3>Produk baku yang cocok</h3><table class="banding"><thead><tr><th>Produk baku</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah</th></tr></thead><tbody>' +
+    Object.keys(by).sort(function (a, b) { return by[b].length - by[a].length; }).map(function (k) {
+      return '<tr><td>' + esc(k) + '</td><td class="num">' + by[k].length + '</td><td class="num">' + uniq(by[k].map(function (r) { return r.rs; })).length + '</td><td class="num">' + rp(median(by[k].map(function (r) { return r.harga; }))) + '</td></tr>';
+    }).join('') + '</tbody></table></section>';
+  var pv = Object.keys(prov).sort(function (a, b) { return prov[b] - prov[a]; }).slice(0, 6);
+  if (pv.length) h += '<section><h3>Provinsi dengan potensi terbesar</h3><table class="banding"><tbody>' + pv.map(function (k) { return '<tr><td>' + esc(k) + '</td><td class="num">' + rp(prov[k]) + '</td></tr>'; }).join('') + '</tbody></table></section>';
+  var rl = Object.keys(rsM).map(function (k) { return rsM[k]; }).sort(function (a, b) { return b.qty * x.hk - a.qty * x.hk; }).slice(0, 10);
+  if (rl.length) h += '<section><h3>RS dengan usulan terjangkau (10 terbesar)</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Provinsi</th><th class="num">Unit</th><th class="num">Harga usulan tertinggi</th><th>Sumber RAB</th></tr></thead><tbody>' +
+    rl.map(function (o) { var r0 = x.ok.filter(function (r) { return r.rs === o.rs; })[0]; return '<tr><td>' + esc(o.rs) + '</td><td>' + esc(o.prov) + '</td><td class="num">' + ni.format(o.qty) + '</td><td class="num">' + rpPenuh(o.harga) + '</td><td>' + sumberHtml(r0) + '</td></tr>'; }).join('') +
+    '</tbody></table></div></section>';
+  return h;
+}
+
+/* ---------------- render utama ---------------- */
 function render() {
+  if (S.tab === 'peluang' && !INT) S.tab = 'produk';
   var rows = baris();
   renderFilter();
   renderRingkas(rows);
-  if (S.tab === 'produk') renderProduk(rows); else if (S.tab === 'ruangan') renderRuangan(rows); else renderData(rows);
-  document.body.classList.toggle('lihat', S.lihat);
+  if (S.tab === 'produk') renderProduk(rows); else if (S.tab === 'ruangan') renderRuangan(rows);
+  else if (S.tab === 'peluang') renderPeluang(rows); else renderData(rows);
   simpanHash();
 }
 
@@ -394,14 +523,20 @@ function render() {
 function exportExcel() {
   var rows = baris(), list = urutkan(agregat(rows)), wb = XLSX.utils.book_new();
   var edges = S.edges, lab = bandLabels(edges);
-  var info = [['Filter', 'Nilai'], ['Jenis', S.jenis], ['Provinsi', S.prov.join(', ') || 'Semua'], ['Ruangan', S.ruang.join(', ') || 'Semua'], ['Pencarian', S.q || '-'],
-    ['Golongan harga (jt)', edges.join(', ')], ['Dibuat', new Date().toLocaleString('id-ID')], ['Sumber', SAMPLE ? 'Data contoh' : 'Google Sheet']];
+  var info = [['Filter', 'Nilai'], ['Jenis', S.jenis]];
+  FK.forEach(function (k) { info.push([DDJ[k], S[k].join(', ') || 'Semua']); });
+  info.push(['Pencarian', S.q || '-'], ['Golongan harga (jt)', edges.join(', ')], ['Dibuat', new Date().toLocaleString('id-ID')]);
+  if (!INT && META) {
+    info.push(['Tautan', META.label || '-'], ['Berlaku sampai', tgl(META.berlaku)]);
+    FK.concat(['jenis']).forEach(function (k) { info.push(['Cakupan ' + (DDJ[k] || 'Jenis'), CAKUPAN && CAKUPAN[k] && CAKUPAN[k].length ? CAKUPAN[k].join(', ') : 'Semua']); });
+  }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(info), 'Filter');
-  var rp1 = [['Produk Baku', 'Jml RS', 'Jml Usulan', 'Total Qty', 'Harga Min', 'Harga Tengah', 'Harga Maks', 'Total Nilai'].concat(lab.map(function (l) { return 'Golongan ' + l; })).concat(['Produk Kami (cocok)'])];
+  var rp1 = [['Produk Baku', 'Jml RS', 'Jml Usulan', 'Total Qty', 'Harga Min', 'Harga Tengah', 'Harga Maks', 'Total Nilai'].concat(lab.map(function (l) { return 'Golongan ' + l; }))];
+  if (punyaKatalog()) rp1[0].push('Produk Kami (cocok)');
   list.forEach(function (a) {
-    var e = a.edges, b = a.band;
-    var mine = S.jenis === 'Alat Kesehatan' && PRODUK.length ? cocok(a.nama).daftar.map(function (p) { return p.nama + ' (' + hargaSendiri(p) + ')'; }).join('; ') : '';
-    rp1.push([a.nama, a.rs.size, a.rows.length, a.qty, a.min, a.med, a.max, a.nilai].concat(b.length === lab.length ? b : b).concat([mine]));
+    var row = [a.nama, a.rs.size, a.rows.length, a.qty, a.min, a.med, a.max, a.nilai].concat(a.band);
+    if (punyaKatalog()) row.push(cocok(a.nama).daftar.map(function (p) { return p.nama + ' (' + hargaSendiri(p) + ')'; }).join('; '));
+    rp1.push(row);
   });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rp1), 'Ringkasan Produk');
   var g = {};
@@ -412,96 +547,222 @@ function exportExcel() {
     rr.push([x.r.prov, x.r.kab, x.r.rs, x.r.ruang, Object.keys(x.p).length, x.n, x.q, x.v, Object.keys(x.p).sort(function (a, b) { return x.p[b] - x.p[a]; }).map(function (p) { return p + ' (' + x.p[p] + ')'; }).join('; ')]);
   });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rr), 'Rekap Ruangan');
-  var dd = [['Provinsi', 'Kab/Kota', 'RS', 'Ruangan', 'Sub Bagian', 'Produk Baku', 'Produk Asal', 'Qty', 'Satuan', 'Harga Satuan', 'Total', 'Golongan Harga', 'Penyedia Acuan', 'Tautan Acuan']];
-  rows.forEach(function (r) { dd.push([r.prov, r.kab, r.rs, r.ruang, r.sub, r.produk, r.asal, r.qty, r.satuan, r.harga, r.total, r.harga > 0 ? bandLabels(S.edges)[bandIdx(r.harga, S.edges)] : '', r.penyedia, r.link]); });
+  var dd = [['Provinsi', 'Kab/Kota', 'RS', 'Ruangan', 'Sub Bagian', 'Produk Baku', 'Produk Asal', 'Qty', 'Satuan', 'Harga Satuan', 'Total', 'Golongan Harga', 'Penyedia Acuan', 'Tautan Acuan', 'Kode RAB', 'Tab', 'Baris', 'Keterangan']];
+  rows.forEach(function (r) { dd.push([r.prov, r.kab, r.rs, r.ruang, r.sub, r.produk, r.asal, r.qty, r.satuan, r.harga, r.total, r.harga > 0 ? bandLabels(S.edges)[bandIdx(r.harga, S.edges)] : '', r.penyedia, r.link, r.kode, r.tab, r.baris, r.ket]); });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(dd), 'Data Rinci');
+  if (INT && S.jenis === 'Alat Kesehatan') {
+    var pl = [['Produk Kami', 'Harga Kami', 'Status', 'RS Terjangkau', 'RS Total', 'Usulan Terjangkau', 'Usulan Total', 'Unit Terjangkau', 'Harga Tengah Usulan', 'Potensi Penuh', 'Estimasi (peluang ' + S.menang + '%)', 'Toleransi harga ' + S.tol + '%']];
+    peluang(rows).forEach(function (x) { pl.push([x.p.nama, x.hk, STATUS[x.status], x.rsOk.size, x.rsAll.size, x.ok.length, x.all.length, x.unit, x.med, x.potensi, x.estimasi, '']); });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(pl), 'Peluang');
+  }
   XLSX.writeFile(wb, 'kebutuhan-rs-2027-' + (S.jenis === 'Sarana' ? 'sarana' : 'alkes') + '.xlsx');
 }
 
+/* ---------------- bagikan (internal) ---------------- */
+function lolosSH(r) {
+  if (!SH.jenis.length || SH.jenis.indexOf(r.jenis) < 0) return false;
+  for (var i = 0; i < FK.length; i++) if (SH[FK[i]].length && SH[FK[i]].indexOf(r[FK[i]]) < 0) return false;
+  return true;
+}
+function ringkasCakupan(sc) {
+  var p = [];
+  if (sc.jenis && sc.jenis.length) p.push(sc.jenis.join(' + '));
+  FK.forEach(function (k) { p.push(DDJ[k] + ': ' + (sc[k] && sc[k].length ? banyak(sc[k], 2) : 'semua')); });
+  return p.join(' · ');
+}
+function bukaBagikan() {
+  SH = { jenis: [S.jenis], prov: S.prov.slice(), rs: S.rs.slice(), ruang: S.ruang.slice(), produk: S.produk.slice() };
+  $('#bgLabel').value = ''; $('#bgHari').value = 30; $('#bgHasil').innerHTML = '';
+  renderBagikan();
+  muatDaftarBagikan();
+  $('#dlgBagikan').showModal();
+}
+function renderBagikan() {
+  $$('#dlgBagikan [data-dd]').forEach(ddPerbarui);
+  $$('#dlgBagikan [data-bgjenis]').forEach(function (i) { i.checked = SH.jenis.indexOf(i.dataset.bgjenis) >= 0; });
+  var rows = DATA.filter(lolosSH), h;
+  if (!SH.jenis.length) h = '<span class="awas">Pilih jenis data.</span>';
+  else {
+    h = '<b>' + ni.format(rows.length) + ' baris</b> dari ' + uniq(rows.map(function (r) { return r.rs; })).length + ' RS di ' + uniq(rows.map(function (r) { return r.prov; })).length + ' provinsi akan ikut dibagikan.';
+    var bebas = FK.filter(function (k) { return !SH[k].length; }).map(function (k) { return DDJ[k]; });
+    if (bebas.length) h += '<br><span class="awas">Tidak dibatasi: ' + bebas.join(', ') + '.</span> Semua isi dimensi itu ikut terkirim.';
+  }
+  $('#bgInfo').innerHTML = h;
+  $('#bgBuat').disabled = !SH.jenis.length || !rows.length;
+}
+function urlBagikan(token) { return location.href.split('#')[0] + '#t=' + token; }
+function muatDaftarBagikan() {
+  $('#bgDaftar').innerHTML = '<div class="kosong">Memuat…</div>';
+  api('bagikan_daftar', { sesi: SESI }).then(function (j) {
+    if (!j.daftar.length) { $('#bgDaftar').innerHTML = '<div class="kosong">Belum ada tautan.</div>'; return; }
+    $('#bgDaftar').innerHTML = '<table class="tabel"><thead><tr><th>Nama dan cakupan</th><th>Berlaku sampai</th><th class="num">Dibuka</th><th>Status</th><th></th></tr></thead><tbody>' + j.daftar.map(function (d) {
+      return '<tr><td>' + esc(d.label || '(tanpa nama)') + '<div class="kecil">' + esc(ringkasCakupan(d.cakupan || {})) + '</div></td><td>' + esc(tgl(d.berlaku)) + '</td><td class="num">' + d.diakses + '</td><td><span class="status-t ' + esc(d.status) + '">' + esc(d.status) + '</span></td>' +
+        '<td>' + (d.status === 'AKTIF' ? '<button type="button" class="tautan" data-bgsalin="' + esc(d.token) + '">Salin</button> · <button type="button" class="tautan" data-bgcabut="' + esc(d.token) + '">Cabut</button>' : '') + '</td></tr>';
+    }).join('') + '</tbody></table>';
+  }).catch(galatApi);
+}
+function salinTeks(t, tombol) {
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).catch(function () { window.prompt('Salin teks ini:', t); });
+  if (tombol) { var a = tombol.textContent; tombol.textContent = 'Tersalin'; setTimeout(function () { tombol.textContent = a; }, 1500); }
+}
+
 /* ---------------- events ---------------- */
-function ubah(fn) { fn(); render(); }
 function pasangEvent() {
   document.addEventListener('change', function (e) {
-    var t = e.target;
-    if (t.matches('[data-prov]')) ubah(function () { var v = t.dataset.prov, i = S.prov.indexOf(v); if (t.checked && i < 0) S.prov.push(v); if (!t.checked && i >= 0) S.prov.splice(i, 1); });
-    else if (t.matches('[data-ruang]')) ubah(function () { var v = t.dataset.ruang, i = S.ruang.indexOf(v); if (t.checked && i < 0) S.ruang.push(v); if (!t.checked && i >= 0) S.ruang.splice(i, 1); });
-    else if (t.name === 'jenis') ubah(function () { S.jenis = t.value; S.ruang = []; S.buka = null; S.band = null; S.gap = false; });
-    else if (t.name === 'ukur') ubah(function () { S.ukur = t.value; });
-    else if (t.name === 'pajak') ubah(function () { S.pajak = t.value; });
-    else if (t.id === 'gap') ubah(function () { S.gap = t.checked; });
-    else if (t.id === 'urut') ubah(function () { S.urut = t.value; });
-    else if (t.id === 'edges') { var ed = parseEdges(t.value); ubah(function () { if (ed) S.edges = ed; }); }
-    else if (t.matches('[data-khusus]')) { var ek = parseEdges(t.value); ubah(function () { if (ek) S.khusus[t.dataset.khusus] = ek; else delete S.khusus[t.dataset.khusus]; }); }
-    else if (t.matches('[data-tambah]') && t.value) ubah(function () {
-      var n = t.dataset.tambah, cur = S.peta[n] || cocok(n).daftar.map(function (p) { return p.nama; });
+    var t = e.target, host = t.closest && t.closest('[data-dd]');
+    if (host && t.matches('[data-ddv]')) {
+      ddUbah(host, function (arr) { var v = t.dataset.ddv, i = arr.indexOf(v); if (t.checked && i < 0) arr.push(v); if (!t.checked && i >= 0) arr.splice(i, 1); });
+    } else if (t.name === 'jenis') { S.jenis = t.value; S.ruang = []; S.produk = []; S.buka = null; S.band = null; S.gap = false; S.st = ''; render(); }
+    else if (t.name === 'ukur') { S.ukur = t.value; render(); }
+    else if (t.name === 'pajak') { S.pajak = t.value; render(); }
+    else if (t.id === 'gap') { S.gap = t.checked; render(); }
+    else if (t.id === 'urut') { S.urut = t.value; render(); }
+    else if (t.id === 'edges') { var ed = parseEdges(t.value); if (ed) S.edges = ed; render(); }
+    else if (t.matches('[data-khusus]')) { var ek = parseEdges(t.value); if (ek) S.khusus[t.dataset.khusus] = ek; else delete S.khusus[t.dataset.khusus]; render(); }
+    else if (t.matches('[data-par]')) {
+      var p = t.dataset.par;
+      if (p === 'tol') S.tol = angka(t.value, 0, 50, 10);
+      else if (p === 'menang') S.menang = angka(t.value, 1, 100, 15);
+      else if (p === 'minrs') S.minrs = angka(t.value, 1, 100, 3);
+      else if (p === 'ps') S.ps = t.value;
+      render();
+    }
+    else if (t.matches('[data-bgjenis]')) {
+      var v = t.dataset.bgjenis, i = SH.jenis.indexOf(v);
+      if (t.checked && i < 0) SH.jenis.push(v); if (!t.checked && i >= 0) SH.jenis.splice(i, 1);
+      renderBagikan();
+    }
+    else if (t.matches('[data-tambah]') && t.value) {
+      var n = t.dataset.tambah, cur = cocok(n).daftar.map(function (p2) { return p2.nama; });
       if (cur.indexOf(t.value) < 0) cur = cur.concat([t.value]);
-      S.peta[n] = cur;
-    });
+      simpanPeta(n, cur);
+    }
   });
   document.addEventListener('input', function (e) {
     var t = e.target;
     if (t.id === 'cari') { clearTimeout(pasangEvent._t); pasangEvent._t = setTimeout(function () { S.q = t.value; tampil.produk = 60; tampil.data = 200; render(); $('#cari').focus(); }, 200); }
-    if (t.id === 'cariProv') renderFilter();
+    else if (t.matches && t.matches('[data-ddcari]')) ddPerbarui(t.closest('[data-dd]'));
   });
   document.addEventListener('click', function (e) {
     var t = e.target.closest('button'); if (!t) return;
-    if (t.id === 'provKosong') ubah(function () { S.prov = []; });
-    else if (t.id === 'provSemua') ubah(function () { $$('#listProv [data-prov]').forEach(function (i) { if (S.prov.indexOf(i.dataset.prov) < 0) S.prov.push(i.dataset.prov); }); });
-    else if (t.id === 'ruangKosong') ubah(function () { S.ruang = []; });
-    else if (t.id === 'btnReset') ubah(function () { S.prov = []; S.ruang = []; S.q = ''; S.gap = false; S.band = null; S.edges = CFG.batasHargaAwal.slice(); S.khusus = {}; $('#cariProv').value = ''; });
-    else if (t.dataset.edges) ubah(function () { S.edges = parseEdges(t.dataset.edges); });
-    else if (t.dataset.tab) ubah(function () { S.tab = t.dataset.tab; S.band = null; });
-    else if (t.dataset.band !== undefined) ubah(function () { var b = Number(t.dataset.band); S.band = S.band === b ? null : b; });
-    else if (t.dataset.lepas) ubah(function () { var n = t.closest('[data-produk]').dataset.produk; var cur = (S.peta[n] || cocok(n).daftar.map(function (p) { return p.nama; })).filter(function (x) { return x !== t.dataset.lepas; }); S.peta[n] = cur; });
-    else if (t.dataset.auto) ubah(function () { delete S.peta[t.dataset.auto]; });
-    else if (t.dataset.hapusKhusus) ubah(function () { delete S.khusus[t.dataset.hapusKhusus]; });
-    else if (t.dataset.salinPeta) salinPeta();
+    var host = t.closest('[data-dd]');
+    if (host && t.matches('[data-ddkosong]')) ddUbah(host, function (arr) { arr.length = 0; });
+    else if (host && t.matches('[data-ddsemua]')) ddUbah(host, function (arr) { (host._vis || []).forEach(function (v) { if (arr.indexOf(v) < 0) arr.push(v); }); });
+    else if (t.id === 'btnReset') { S.prov = []; S.rs = []; S.ruang = []; S.produk = []; S.q = ''; S.gap = false; S.band = null; S.st = ''; S.edges = CFG.batasHargaAwal.slice(); S.khusus = {}; $$('[data-ddcari]').forEach(function (i) { i.value = ''; }); render(); }
+    else if (t.dataset.edges) { S.edges = parseEdges(t.dataset.edges); render(); }
+    else if (t.dataset.tab) { S.tab = t.dataset.tab; S.band = null; render(); }
+    else if (t.dataset.band !== undefined) { var b = Number(t.dataset.band); S.band = S.band === b ? null : b; render(); }
+    else if (t.dataset.st) { S.st = S.st === t.dataset.st ? '' : t.dataset.st; tampil.peluang = 60; render(); }
+    else if (t.dataset.lepas) { var n = t.closest('[data-produk]').dataset.produk; simpanPeta(n, cocok(n).daftar.map(function (p) { return p.nama; }).filter(function (x) { return x !== t.dataset.lepas; })); }
+    else if (t.dataset.auto) simpanPeta(t.dataset.auto, []);
+    else if (t.dataset.hapusKhusus) { delete S.khusus[t.dataset.hapusKhusus]; render(); }
     else if (t.id === 'lanjutProduk') { tampil.produk += 60; render(); }
     else if (t.id === 'lanjutData') { tampil.data += 200; render(); }
-    else if (t.id === 'btnExcel' || t.id === 'btnExcel2') exportExcel();
-    else if (t.id === 'btnBagikan') { $('#urlLihat').value = bangunUrl(true); $('#urlBiasa').value = bangunUrl(false); $('#dlgBagikan').showModal(); }
-    else if (t.dataset.salin) { var inp = $('#' + t.dataset.salin); inp.select(); (navigator.clipboard ? navigator.clipboard.writeText(inp.value) : Promise.reject()).catch(function () { document.execCommand('copy'); }); t.textContent = 'Tersalin'; setTimeout(function () { t.textContent = 'Salin'; }, 1500); }
+    else if (t.id === 'lanjutPeluang') { tampil.peluang += 60; render(); }
+    else if (t.id === 'btnExcel') exportExcel();
+    else if (t.id === 'btnBagikan') bukaBagikan();
+    else if (t.id === 'bgTutup') $('#dlgBagikan').close();
+    else if (t.id === 'bgPakaiFilter') { SH.jenis = [S.jenis]; FK.forEach(function (k) { SH[k] = S[k].slice(); }); renderBagikan(); }
+    else if (t.id === 'bgBuat') {
+      t.disabled = true;
+      api('bagikan_buat', { sesi: SESI, cakupan: SH, label: $('#bgLabel').value, hari: $('#bgHari').value }).then(function (j) {
+        var url = urlBagikan(j.token);
+        $('#bgHasil').innerHTML = '<div class="bg-hasil"><b>Tautan siap.</b> ' + ni.format(j.jumlah) + ' baris, berlaku sampai ' + esc(tgl(j.berlaku)) + '.<label class="tautan-blok"><input type="text" id="bgUrl" readonly value="' + esc(url) + '"><button type="button" class="btn" data-salin="bgUrl">Salin</button></label></div>';
+        $('#bgUrl').select();
+        muatDaftarBagikan();
+      }).catch(function (er) { if (er.kode === 'sesi') { $('#dlgBagikan').close(); galatApi(er); } else $('#bgHasil').innerHTML = '<p class="galat">' + esc(er.message) + '</p>'; })
+        .then(function () { renderBagikan(); });
+    }
+    else if (t.dataset.salin) { var inp = $('#' + t.dataset.salin); inp.select(); salinTeks(inp.value, t); }
+    else if (t.dataset.bgsalin) salinTeks(urlBagikan(t.dataset.bgsalin), t);
+    else if (t.dataset.bgcabut) {
+      if (!window.confirm('Cabut tautan ini? Penerima tidak akan bisa membukanya lagi.')) return;
+      api('bagikan_cabut', { sesi: SESI, token: t.dataset.bgcabut }).then(muatDaftarBagikan).catch(galatApi);
+    }
+    else if (t.id === 'btnKeluar') { sessionStorage.removeItem('rab_sesi'); location.reload(); }
   });
-  // buka/tutup baris produk: render detail saat dibuka
+  // buka/tutup baris: isi detail dibuat saat dibuka
   document.addEventListener('toggle', function (e) {
     var d = e.target;
-    if (!d.matches || !d.matches('details.baris-produk')) return;
-    var nama = d.dataset.produk;
-    if (d.open) {
-      $$('details.baris-produk[open]').forEach(function (o) { if (o !== d) { o.open = false; } });
-      S.buka = nama; S.band = null;
-      var a = agregat(baris()).filter(function (x) { return x.nama === nama; })[0];
-      if (a) $('[data-detail]', d).innerHTML = detail(a, S.jenis === 'Alat Kesehatan' && PRODUK.length > 0);
-      simpanHash();
-    } else if (S.buka === nama) { S.buka = null; simpanHash(); }
+    if (!d.matches) return;
+    if (d.matches('details.baris-produk')) {
+      var nama = d.dataset.produk;
+      if (d.open) {
+        $$('details.baris-produk[open]').forEach(function (o) { if (o !== d) o.open = false; });
+        S.buka = nama; S.band = null;
+        var a = agregat(baris()).filter(function (x) { return x.nama === nama; })[0];
+        if (a) $('[data-detail]', d).innerHTML = detail(a, punyaKatalog());
+        simpanHash();
+      } else if (S.buka === nama) { S.buka = null; simpanHash(); }
+    } else if (d.matches('details.baris-peluang') && d.open) {
+      var nm = d.dataset.peluang, x = peluang(baris()).filter(function (y) { return y.p.nama === nm; })[0];
+      if (x) $('[data-detail]', d).innerHTML = detailPeluang(x);
+    }
   }, true);
-}
-function salinPeta() {
-  var linhas = ['Produk Baku\tProduk Sendiri'];
-  Object.keys(S.peta).forEach(function (k) { S.peta[k].forEach(function (n) { linhas.push(k + '\t' + n); }); });
-  var t = linhas.join('\n');
-  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { banner('Pemetaan disalin. Tempel di sheet Peta_Banding (mulai sel A2), lalu terbitkan ulang.'); }).catch(function () { window.prompt('Salin teks ini:', t); });
+  $('#formMasuk').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var tombol = $('#btnMasuk'); tombol.disabled = true; $('#galatMasuk').hidden = true;
+    api('masuk', { sandi: $('#sandi').value }).then(function (j) {
+      SESI = j.sesi; sessionStorage.setItem('rab_sesi', SESI); $('#sandi').value = '';
+      $('#dlgMasuk').close();
+      return muatInternal();
+    }).catch(function (er) { $('#galatMasuk').textContent = er.message; $('#galatMasuk').hidden = false; })
+      .then(function () { tombol.disabled = false; });
+  });
+  $('#dlgMasuk').addEventListener('cancel', function (e) { e.preventDefault(); });
 }
 
 /* ---------------- mulai ---------------- */
+function tampilMasuk(pesan) {
+  document.body.classList.add('menunggu');
+  $('#sumber').textContent = 'Mode internal. Masuk untuk melihat data.';
+  var g = $('#galatMasuk'); g.textContent = pesan || ''; g.hidden = !pesan;
+  var d = $('#dlgMasuk'); if (!d.open) d.showModal();
+  $('#sandi').focus();
+}
+function pasangData(j) {
+  DATA = normData(j);
+  ADA_JENIS = uniq(DATA.map(function (r) { return r.jenis; }));
+  if (ADA_JENIS.indexOf(S.jenis) < 0) S.jenis = ADA_JENIS[0] || S.jenis;
+  REV = null; cacheMatch = {};
+}
+function tampilkan() {
+  document.body.classList.remove('menunggu');
+  $$('#filter [data-dd]').forEach(ddBangun);
+  $$('#dlgBagikan [data-dd]').forEach(ddBangun);
+  banner('');
+  render();
+}
+function muatInternal() {
+  $('#sumber').textContent = 'Memuat data…';
+  return api('data', { sesi: SESI }).then(function (j) {
+    INT = true;
+    document.body.classList.add('mode-internal');
+    $('#lencanaMode').textContent = 'Internal'; $('#lencanaMode').className = 'mode internal'; $('#lencanaMode').hidden = false;
+    pasangData(j);
+    PRODUK = j.produk || []; PETA = j.peta || {};
+    $('#sumber').textContent = ni.format(DATA.length) + ' usulan, ' + ni.format(PRODUK.length) + ' produk sendiri (harga dan stok langsung dari spreadsheet katalog). Diperbarui ' + new Date(j.diperbarui).toLocaleString('id-ID') + '.';
+    tampilkan();
+  }).catch(galatApi);
+}
+function muatBagikan() {
+  $('#sumber').textContent = 'Memuat data…';
+  api('data_bagikan', { token: TOKEN }).then(function (j) {
+    INT = false; META = j.meta; CAKUPAN = j.cakupan;
+    $('#lencanaMode').textContent = 'Data bagikan'; $('#lencanaMode').hidden = false;
+    pasangData(j);
+    $('#sumber').textContent = (META.label ? META.label + '. ' : '') + ni.format(DATA.length) + ' usulan. Berlaku sampai ' + tgl(META.berlaku) + '.';
+    tampilkan();
+    banner('Data dibatasi sesuai tautan ini. ' + ringkasCakupan(CAKUPAN));
+  }).catch(function (e) { document.body.classList.add('menunggu'); $('#sumber').textContent = ''; banner(e.message); });
+}
 function mulai() {
   bacaHash();
-  document.body.classList.toggle('lihat', S.lihat);
-  Promise.all([
-    muat(CFG.dataUrl, CFG.contoh.data, 'Data_Bersih'),
-    muat(CFG.produkUrl, CFG.contoh.produk, 'produk sendiri'),
-    (CFG.petaUrl ? muat(CFG.petaUrl, CFG.contoh.peta, 'Peta_Banding') : ambilCsv(CFG.contoh.peta).then(function (d) { return { rows: d, contoh: true }; }).catch(function () { return { rows: [], contoh: true }; }))
-  ]).then(function (r) {
-    DATA = normData(r[0].rows); PRODUK = normProduk(r[1].rows); SAMPLE = r[0].contoh;
-    r[2].rows.forEach(function (x) { var a = (x['Produk Baku'] || '').trim(), b = (x['Produk Sendiri'] || '').trim(); if (a && b) (PETA_SHEET[a] || (PETA_SHEET[a] = [])).push(b); });
-    $('#sumber').textContent = (SAMPLE ? 'Data contoh. Isi js/config.js untuk memakai Google Sheet. ' : 'Dari Google Sheet. ') + ni.format(DATA.length) + ' usulan, ' + ni.format(PRODUK.length) + ' produk sendiri.';
-    if (SAMPLE) banner('Sedang menampilkan data contoh, bukan data terbaru.');
-    if (!DATA.some(function (x) { return x.jenis === S.jenis; })) S.jenis = DATA.length ? DATA[0].jenis : S.jenis;
-    pasangEvent();
-    render();
-  }).catch(function (e) {
-    banner('Data tidak bisa dimuat: ' + e.message + '. Periksa js/config.js atau buka lewat server (bukan file://).');
-  });
+  pasangEvent();
+  if (!CFG.apiUrl) { banner('apiUrl belum diisi di js/config.js.'); return; }
+  if (TOKEN) { muatBagikan(); return; }
+  SESI = sessionStorage.getItem('rab_sesi');
+  if (SESI) muatInternal(); else tampilMasuk();
 }
 mulai();
 })();
