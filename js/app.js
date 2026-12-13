@@ -1324,9 +1324,9 @@ function pvJendela(url) {                       // jendela terpisah di sisi kana
   var lebar = Math.min(760, Math.round(screen.availWidth * 0.5));
   var fitur = 'popup=yes,width=' + lebar + ',height=' + screen.availHeight + ',left=' + ((screen.availLeft || 0) + screen.availWidth - lebar) + ',top=' + (screen.availTop || 0);
   // nama tetap 'pratinjauAcuan': bila jendela bernama ini masih ada, browser memakainya ulang, bukan membuat baru
+  // catatan: opener sengaja TIDAK diputus (opener = null), karena itu membuat jendela tidak bisa dipakai ulang
   PV_POP = window.open(url, 'pratinjauAcuan', fitur);
   if (!PV_POP) { banner('Browser memblokir jendela baru. Izinkan pop-up untuk situs ini, lalu klik tautannya lagi.'); return; }
-  try { PV_POP.opener = null; } catch (e) { /* abaikan */ }     // situs tujuan tidak boleh mengendalikan halaman ini
   try { PV_POP.focus(); } catch (e) { /* abaikan */ }
 }
 function pvPanelBuka(url, judul) {              // hanya untuk situs yang mengizinkan ditampilkan di dalam halaman lain
