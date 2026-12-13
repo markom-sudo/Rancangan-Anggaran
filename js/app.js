@@ -305,14 +305,29 @@ function namaDariUrl(u) {
   var m = String(u).match(/katalog\.inaproc\.id\/([^\/?#]+)/i);
   return m ? m[1].replace(/-/g, ' ').replace(/\b\w/g, function (x) { return x.toUpperCase(); }) : String(u).replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
 }
-function penyediaHtml(r) {
-  var L = daftarLink(r.link);
+function slugProduk(u) {                       // nama produk dari tautan e-katalog: katalog.inaproc.id/<penyedia>/<produk>
+  var m = String(u).match(/katalog\.inaproc\.id\/[^\/?#]+\/([^\/?#]+)/i), t = '';
+  if (!m) return '';
+  try { t = decodeURIComponent(m[1]); } catch (e) { t = m[1]; }
+  return t.replace(/-/g, ' ').replace(/\b\w/g, function (x) { return x.toUpperCase(); });
+}
+function slugPenyedia(u) { var m = String(u).match(/katalog\.inaproc\.id\/([^\/?#]+)/i); return m ? m[1].toLowerCase() : ''; }
+function acuanItem(u, label, judul, sub) {          // satu tautan acuan: klik = pratinjau di samping, Ctrl+klik = tab baru
+  return '<span class="acuan"><a class="pv" href="' + esc(u) + '" target="_blank" rel="noopener" data-pv="' + esc(u) + '" data-pvj="' + esc(judul || label) +
+    '" title="Klik: pratinjau di samping. Shift+klik: pratinjau di halaman. Ctrl+klik: tab baru. ' + esc(u) + '">' + esc(label) + '</a>' +
+    '<a class="pv-luar" href="' + esc(u) + '" target="_blank" rel="noopener" title="Buka di tab baru" aria-label="Buka di tab baru">\u2197</a></span>' +
+    (sub ? '<div class="kecil" title="Nama produk di tautan e-katalog">' + esc(sub) + '</div>' : '');
+}
+function acuanHtml(r) {                        // tautan = kolom Link (Q) di Data_Bersih, nama = kolom Penyedia (R)
+  var L = uniq(daftarLink(r.link));
   if (!L.length) return esc(r.penyedia);
-  return L.map(function (u) {
-    var n = L.length === 1 && r.penyedia ? r.penyedia : namaDariUrl(u);
-    return '<a class="pv" href="' + esc(u) + '" target="_blank" rel="noopener" title="Buka produk acuan di e-katalog: ' + esc(u) + '">' + esc(n) + '</a>';
+  var konteks = r.rs + ((r.asal || r.produk) ? ' \u00b7 ' + (r.asal || r.produk) : '');
+  return L.map(function (u, i) {
+    var nm = i === 0 && r.penyedia ? r.penyedia : namaDariUrl(u), pr = slugProduk(u);
+    return acuanItem(u, nm, nm + ' \u2014 ' + konteks, pr && pr !== nm ? pr : '');
   }).join('');
 }
+function penyediaHtml(r) { return acuanHtml(r); }
 
 /* ---------------- dropdown centang ---------------- */
 function ddBangun(host) {
@@ -796,11 +811,11 @@ function detailPeluang(f) {
     '</tbody></table></div></section>';
   // periksa usulan: operator membuka sumber RAB lalu memastikan usulan ini memang produk yang dimaksud
   var kk = 'kel:' + f.key + ':periksa', lk = lainBatas(kk, BATAS_PERIKSA), us = f.all.slice().sort(function (a, b) { return b.harga - a.harga; });
-  h += '<section class="aksi-internal"><h3>Periksa usulan (' + us.length + ')</h3><p class="bantu">Klik kode RAB untuk membuka sumbernya, lalu pastikan produknya. Bila keliru, ketik produk kami yang benar dan klik Pindahkan.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS dan nama usulan</th><th class="num">Harga satuan</th><th>Sumber RAB</th><th>Koreksi</th></tr></thead><tbody>' +
+  h += '<section class="aksi-internal"><h3>Periksa usulan (' + us.length + ')</h3><p class="bantu">Klik nama produk acuan untuk pratinjau e-katalog di samping, atau kode RAB untuk membuka sumbernya, lalu pastikan produknya. Bila keliru, ketik produk kami yang benar dan klik Pindahkan.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS dan nama usulan</th><th class="num">Harga satuan</th><th>Produk acuan (e-katalog)</th><th>Sumber RAB</th><th>Koreksi</th></tr></thead><tbody>' +
     us.slice(0, lk).map(function (r) {
       var k = kunciR(r), c = KOR[k], ke = esc(k);
       var tanda = !c ? 'otomatis' : c.s === 'VALID' ? 'sudah dinyatakan benar' : 'dialihkan ke ' + esc(c.p);
-      return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.asal || r.produk) + (r.asal && r.asal !== r.produk ? ' → ' + esc(r.produk) : '') + '</div><div class="kecil">pencocokan: ' + tanda + '</div></td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + sumberHtml(r) + '</td>' +
+      return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.asal || r.produk) + (r.asal && r.asal !== r.produk ? ' → ' + esc(r.produk) : '') + '</div><div class="kecil">pencocokan: ' + tanda + '</div></td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + (acuanHtml(r) || '<span class="kecil">tidak ada tautan</span>') + '</td><td>' + sumberHtml(r) + '</td>' +
         '<td><div class="koreksi"><input type="text" list="dlSemua" autocomplete="off" data-koreksi-in placeholder="Produk yang benar…" aria-label="Produk kami yang benar">' +
         '<button type="button" class="btn" data-koreksi="KOREKSI" data-kunci="' + ke + '">Pindahkan</button>' +
         '<button type="button" class="tautan" data-koreksi="VALID" data-kunci="' + ke + '" data-produk="' + esc(f.nama) + '">Sudah benar</button>' +
@@ -844,14 +859,25 @@ function kpiHalaman(f) {
     k('Potensi nilai', rp(f.nilai), 'unit cukup × harga kami') +
     k('Harga produk kami', f.hmin === f.hmaks ? rp(f.hmin) : rp(f.hmin) + ' – ' + rp(f.hmaks), f.members.length + ' varian') + '</div>';
 }
+function namaPenyediaHtml(o) {                 // nama penyedia (kolom R) sebagai tautan produk acuan (kolom Q), produk lain di bawahnya
+  if (!o.urls.length) return esc(o.nama);
+  var h = acuanItem(o.urls[0], o.nama, o.nama, slugProduk(o.urls[0]));
+  if (o.urls.length > 1) {
+    h += '<div class="kecil">Produk lain: </div>' + o.urls.slice(1, 4).map(function (u) {
+      var n = slugProduk(u) || namaDariUrl(u);
+      return acuanItem(u, n, o.nama + ' \u2014 ' + n);
+    }).join('') + (o.urls.length > 4 ? '<div class="kecil">+' + (o.urls.length - 4) + ' lagi</div>' : '');
+  }
+  return h;
+}
 function pembandingHtml(f) {   // pembanding: penyedia / produk acuan e-katalog yang dipakai RS sebagai dasar harga
   var by = {};
   f.all.forEach(function (r) {
     var L = daftarLink(r.link), nm = r.penyedia || (L.length ? namaDariUrl(L[0]) : '');
     if (!nm) return;
-    var o = by[nm] || (by[nm] = { nama: nm, hg: [], rs: new Set(), url: '' });
+    var o = by[nm] || (by[nm] = { nama: nm, hg: [], rs: new Set(), urls: [] });
     o.hg.push(r.harga); o.rs.add(r.rs);
-    if (!o.url && L.length && /^https?:\/\//i.test(L[0])) o.url = L[0];
+    L.forEach(function (u) { if (/^https?:\/\//i.test(u) && slugPenyedia(u) === slugPenyedia(L[0]) && o.urls.indexOf(u) < 0) o.urls.push(u); });
   });
   var ks = Object.keys(by).sort(function (a, b) { return by[b].hg.length - by[a].hg.length; });
   if (!ks.length) return '<section><h3>Harga kami dibanding acuan di RAB</h3><p class="kosong-info">Tidak ada usulan yang mencantumkan penyedia acuan.</p></section>';
@@ -861,7 +887,7 @@ function pembandingHtml(f) {   // pembanding: penyedia / produk acuan e-katalog 
     ks.slice(0, lb).map(function (k) {
       var o = by[k], m = median(o.hg.filter(function (x) { return x > 0; })), d = m ? Math.round((f.hmin - m) / m * 100) : 0;
       var teks = !m ? '–' : d < 0 ? 'kami lebih murah ' + (-d) + '%' : d > 0 ? 'kami lebih mahal ' + d + '%' : 'setara';
-      return '<tr><td>' + (o.url ? '<a class="pv" target="_blank" rel="noopener" href="' + esc(o.url) + '">' + esc(o.nama) + '</a>' : esc(o.nama)) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(m) + '</td><td class="num">' + rp(f.hmin) + '</td><td class="' + (d > 0 ? 'mahal' : d < 0 ? 'murah' : '') + '">' + teks + '</td></tr>';
+      return '<tr><td>' + namaPenyediaHtml(o) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(m) + '</td><td class="num">' + rp(f.hmin) + '</td><td class="' + (d > 0 ? 'mahal' : d < 0 ? 'murah' : '') + '">' + teks + '</td></tr>';
     }).join('') + '</tbody></table>' + lainTombol(kk, ks.length, 10) +
     '<p class="bantu">Harga tengah di RAB adalah anggaran RS yang mengacu ke penyedia itu, bukan daftar harga resmi mereka. Harga kami = varian termurah' + (S.pajak === 'pajak' ? ', termasuk pajak' : ', sebelum pajak') + '.' + (tanpa ? ' ' + tanpa + ' usulan tidak mencantumkan penyedia.' : '') + '</p></section>';
 }
@@ -1267,6 +1293,61 @@ function pasangEvent() {
   $('#dlgMasuk').addEventListener('cancel', function (e) { e.preventDefault(); });
 }
 
+/* ---------------- pratinjau tautan acuan (verifikasi cepat) ---------------- */
+function pvPref() { try { return localStorage.getItem('rab_pv') || 'panel'; } catch (e) { return 'panel'; } }
+function pvSimpanPref(v) { try { localStorage.setItem('rab_pv', v); } catch (e) { /* abaikan */ } }
+function pvPanel() {
+  var p = document.getElementById('pvPanel');
+  if (p) return p;
+  p = document.createElement('aside');
+  p.id = 'pvPanel'; p.hidden = true; p.setAttribute('aria-label', 'Pratinjau produk acuan');
+  p.innerHTML = '<div class="pv-kepala"><div class="pv-judul" id="pvJudul"></div><div class="pv-aksi">' +
+    '<button type="button" class="btn" data-pv-jendela title="Buka di jendela terpisah di sisi kanan layar. Klik produk berikutnya dan jendela yang sama dipakai ulang.">Jendela samping</button>' +
+    '<a class="btn" id="pvLuar" target="_blank" rel="noopener" title="Buka di tab baru">Tab baru \u2197</a>' +
+    '<button type="button" class="btn" data-pv-tutup title="Tutup pratinjau (Esc)" aria-label="Tutup pratinjau">\u00d7</button></div></div>' +
+    '<p class="bantu pv-info">Bila kotak di bawah kosong atau menolak tampil, e-katalog melarang dibuka di dalam halaman lain. Pakai <b>Jendela samping</b>.</p>' +
+    '<iframe id="pvFrame" title="Pratinjau produk acuan" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe>';
+  document.body.appendChild(p);
+  return p;
+}
+function pvTutup() {
+  var p = document.getElementById('pvPanel');
+  if (p) { p.hidden = true; $('#pvFrame').src = 'about:blank'; }
+  document.body.classList.remove('pv-buka');
+}
+function pvJendela(url) {                       // jendela terpisah di sisi kanan; nama sama = dipakai ulang untuk tautan berikutnya
+  var lebar = Math.min(760, Math.round(screen.availWidth * 0.5));
+  var fitur = 'popup=yes,noopener,width=' + lebar + ',height=' + screen.availHeight + ',left=' + ((screen.availLeft || 0) + screen.availWidth - lebar) + ',top=' + (screen.availTop || 0);
+  window.open(url, 'pratinjauAcuan', fitur);
+}
+function pvBuka(url, judul) {
+  if (pvPref() === 'jendela') { pvTutup(); pvJendela(url); return; }
+  var p = pvPanel();
+  p.hidden = false; document.body.classList.add('pv-buka');
+  $('#pvJudul').textContent = judul || url; $('#pvJudul').title = judul || url;
+  $('#pvLuar').href = url;
+  $('#pvFrame').src = url;
+}
+function pasangPratinjau() {
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[data-pv]');
+    if (a) {
+      if (e.ctrlKey || e.metaKey || e.button !== 0) return;       // tab baru seperti biasa
+      e.preventDefault();
+      if (e.shiftKey) pvSimpanPref('panel');
+      pvBuka(a.dataset.pv, a.dataset.pvj);
+      return;
+    }
+    var b = e.target.closest && e.target.closest('button');
+    if (!b) return;
+    if (b.matches('[data-pv-tutup]')) pvTutup();
+    else if (b.matches('[data-pv-jendela]')) { var u = $('#pvLuar').href; pvSimpanPref('jendela'); pvTutup(); pvJendela(u); }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && document.body.classList.contains('pv-buka') && !document.querySelector('dialog[open]')) pvTutup();
+  });
+}
+
 /* ---------------- petunjuk (hint) saat kursor disorot ---------------- */
 var H_ID = {
   btnBagikan: 'Buat tautan khusus berisi data sesuai pilihan Anda. Penerima hanya menerima data di dalam pilihan itu.',
@@ -1352,6 +1433,7 @@ var H_SEL = [
   ['[data-par=ps]', 'Urutan daftar produk kami.'],
   ['.cat-asumsi', 'Cara membaca angka peluang.'],
   ['.btn.lanjut', 'Tampilkan baris berikutnya.'],
+  ['.pv-luar', 'Buka di tab baru.'],
   ['[data-bgjenis]', 'Jenis data yang ikut dibagikan.', 1],
   ['[data-bgsalin]', 'Salin tautan ini ke papan klip.'],
   ['[data-bgcabut]', 'Matikan tautan ini sekarang juga.'],
@@ -1465,6 +1547,7 @@ function mulai() {
   bacaHash();
   if (window.matchMedia('(max-width: 700px)').matches) $('.filter-lipat').open = false;
   pasangEvent();
+  pasangPratinjau();
   pasangHint();
   var tunda = null;
   new MutationObserver(function () { clearTimeout(tunda); tunda = setTimeout(pasangHint, 60); }).observe(document.body, { childList: true, subtree: true });
