@@ -1316,15 +1316,18 @@ function pvTutup() {
 }
 function pvJendela(url) {                       // jendela terpisah di sisi kanan layar; satu jendela dipakai ulang untuk semua tautan
   banner('');
-  if (PV_POP && !PV_POP.closed) {
-    try { PV_POP.location.href = url; PV_POP.focus(); return; } catch (e) { PV_POP = null; }
+  var ada = false;
+  try { ada = !!(PV_POP && !PV_POP.closed); } catch (e) { ada = false; }
+  if (ada) {
+    try { PV_POP.location.replace(url); PV_POP.focus(); return; } catch (e) { /* lanjut ke window.open bernama */ }
   }
   var lebar = Math.min(760, Math.round(screen.availWidth * 0.5));
   var fitur = 'popup=yes,width=' + lebar + ',height=' + screen.availHeight + ',left=' + ((screen.availLeft || 0) + screen.availWidth - lebar) + ',top=' + (screen.availTop || 0);
-  PV_POP = window.open('about:blank', 'pratinjauAcuan', fitur);
+  // nama tetap 'pratinjauAcuan': bila jendela bernama ini masih ada, browser memakainya ulang, bukan membuat baru
+  PV_POP = window.open(url, 'pratinjauAcuan', fitur);
   if (!PV_POP) { banner('Browser memblokir jendela baru. Izinkan pop-up untuk situs ini, lalu klik tautannya lagi.'); return; }
   try { PV_POP.opener = null; } catch (e) { /* abaikan */ }     // situs tujuan tidak boleh mengendalikan halaman ini
-  PV_POP.location.href = url;
+  try { PV_POP.focus(); } catch (e) { /* abaikan */ }
 }
 function pvPanelBuka(url, judul) {              // hanya untuk situs yang mengizinkan ditampilkan di dalam halaman lain
   var p = pvPanel();
