@@ -53,7 +53,7 @@ var INT = false, SESI = null, TOKEN = null, META = null, CAKUPAN = null;
 var S = {
   jenis: 'Alat Kesehatan', prov: [], rs: [], ruang: [], produk: [], q: '', gap: false, urut: 'rs',
   edges: CFG.batasHargaAwal.slice(), manual: CFG.batasHargaAwal.slice(), manualSet: false, gmode: 'auto', gcatatan: '', ukur: 'usulan', pajak: 'pajak', tab: 'produk', buka: null, khusus: {}, band: null,
-  st: '', tol: 10, tinggi: 60, minrs: 3, ps: 'indeks', qk: '', bukaKel: null
+  st: '', tol: 10, tinggi: 60, minrs: 3, ps: 'indeks', qk: '', bukaKel: null, hal: '', pres: false
 };
 var SH = { jenis: [], prov: [], rs: [], ruang: [], produk: [] };   // cakupan yang sedang disusun di dialog Bagikan
 var DATA = [], PRODUK = [], PETA = {}, REV = null, ADA_JENIS = [];
@@ -67,7 +67,7 @@ function dec(s) { var b = s.replace(/-/g, '+').replace(/_/g, '/'); while (b.leng
 function simpanHash() {
   var o = {
     j: S.jenis, p: S.prov, s: S.rs, r: S.ruang, pr: S.produk, q: S.q, g: S.gap ? 1 : 0, u: S.urut, e: S.manual, gm: S.gmode, k: S.ukur, x: S.pajak,
-    t: S.tab, b: S.buka, kh: S.khusus, st: S.st, tl: S.tol, tg: S.tinggi, mr: S.minrs
+    t: S.tab, b: S.buka, kh: S.khusus, st: S.st, tl: S.tol, tg: S.tinggi, mr: S.minrs, hl: S.hal, pm: S.pres ? 1 : 0
   };
   var parts = [];
   if (TOKEN) parts.push('t=' + TOKEN);
@@ -96,6 +96,8 @@ function bacaHash() {
     if (o.k) S.ukur = o.k;
     if (o.x) S.pajak = o.x;
     if (o.t) S.tab = o.t;
+    if (o.hl) S.hal = String(o.hl);
+    S.pres = !!o.pm;
     if (o.b) S.buka = o.b;
     if (o.kh) S.khusus = o.kh;
     if (o.st) S.st = o.st;
@@ -655,19 +657,19 @@ function koreksiTersimpanHtml() {
   return h + '</tbody></table></div>' + lainTombol('kor:semua', ks.length, BATAS_KOREKSI);
 }
 function bagianTambahKeluarga() {
-  return '<div class="koreksi"><input type="text" list="dlProduk" autocomplete="off" data-kel-in placeholder="Tambahkan produk ke keluarga ini…" aria-label="Tambahkan produk ke keluarga ini"><button type="button" class="btn" data-kel-tambah="1">Tambah</button></div>' +
-    '<p class="bantu">Keluarga dibentuk otomatis dari nama produk. Bila ada varian yang tidak ikut (mis. salah eja), ketik namanya lalu tambahkan. Varian yang tidak semestinya ikut bisa dipisahkan di tabel.</p>';
+  return '<div class="aksi-internal"><div class="koreksi"><input type="text" list="dlProduk" autocomplete="off" data-kel-in placeholder="Tambahkan produk ke keluarga ini…" aria-label="Tambahkan produk ke keluarga ini"><button type="button" class="btn" data-kel-tambah="1">Tambah</button></div>' +
+    '<p class="bantu">Keluarga dibentuk otomatis dari nama produk. Bila ada varian yang tidak ikut (mis. salah eja), ketik namanya lalu tambahkan. Varian yang tidak semestinya ikut bisa dipisahkan di tabel.</p></div>';
 }
 function tabelVarian(f) {
   var mx = Math.max(f.bawah.length, 1);
   f.varian.forEach(function (v) { mx = Math.max(mx, v.rows.length); });
   var bar = function (n, jenis) { return '<span class="jalur"><span class="batang ' + jenis + (n ? '' : ' kosong') + '" style="width:' + Math.round(100 * n / mx) + '%"></span></span>'; };
-  var h = '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Varian (nama internal)</th><th class="num">Harga kami</th><th class="num">Usulan paling cocok</th><th class="num">RS</th><th class="num">Unit</th><th>Sebaran</th><th></th></tr></thead><tbody>';
-  h += '<tr class="baris-bawah"><td>Di bawah varian termurah (anggaran tidak cukup)</td><td class="num">&lt; ' + rpPenuh(Math.round(f.lantai)) + '</td><td class="num">' + f.bawah.length + '</td><td class="num">' + uniq(f.bawah.map(function (r) { return r.rs; })).length + '</td><td class="num">' + ni.format(f.bawah.reduce(function (a, r) { return a + r.qty; }, 0)) + '</td><td>' + bar(f.bawah.length, 'bawah') + '</td><td></td></tr>';
+  var h = '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Varian (nama internal)</th><th class="num">Harga kami</th><th class="num">Usulan paling cocok</th><th class="num">RS</th><th class="num">Unit</th><th>Sebaran</th><th class="aksi-internal"></th></tr></thead><tbody>';
+  h += '<tr class="baris-bawah"><td>Di bawah varian termurah (anggaran tidak cukup)</td><td class="num">&lt; ' + rpPenuh(Math.round(f.lantai)) + '</td><td class="num">' + f.bawah.length + '</td><td class="num">' + uniq(f.bawah.map(function (r) { return r.rs; })).length + '</td><td class="num">' + ni.format(f.bawah.reduce(function (a, r) { return a + r.qty; }, 0)) + '</td><td>' + bar(f.bawah.length, 'bawah') + '</td><td class="aksi-internal"></td></tr>';
   f.varian.forEach(function (v) {
     var aksi = KEL[v.p.nama] ? '<button type="button" class="tautan" data-kel-auto="' + esc(v.p.nama) + '">Kembalikan otomatis</button>'
       : f.members.length > 1 ? '<button type="button" class="tautan" data-kel-keluar="' + esc(v.p.nama) + '">Pisahkan</button>' : '';
-    h += '<tr><td>' + esc(v.p.nama) + '</td><td class="num">' + rpPenuh(v.hk) + '</td><td class="num">' + v.rows.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + ni.format(v.unit) + '</td><td>' + bar(v.rows.length, 'cocok') + '</td><td>' + aksi + '</td></tr>';
+    h += '<tr><td>' + esc(v.p.nama) + '</td><td class="num">' + rpPenuh(v.hk) + '</td><td class="num">' + v.rows.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + ni.format(v.unit) + '</td><td>' + bar(v.rows.length, 'cocok') + '</td><td class="aksi-internal">' + aksi + '</td></tr>';
   });
   return h + '</tbody></table></div>';
 }
@@ -681,12 +683,15 @@ function saranHtml(f) {
   h += '<li><b>Sebaiknya berapa:</b> harga sekitar ' + rpPenuh(f.saran50) + ' menjangkau separuh usulan; harga sekitar ' + rpPenuh(f.saranMaks) + ' memberi nilai terbesar (harga × unit yang cukup). Ini hitungan dari data RAB, bukan jaminan menang.</li></ul>';
   return h;
 }
-function detailPeluang(f) {
-  var h = '<section><h3>Varian dan sebaran anggaran RS</h3>' + tabelVarian(f) + bagianTambahKeluarga() + '</section>';
+function detailPeluang(f, o) {
+  o = o || {};
+  var h = o.halaman ? '' : '<div class="aksi-hal"><button type="button" class="btn" data-halaman="' + esc(f.key) + '">Buka halaman produk</button></div>';
+  h += '<section><h3>Varian dan sebaran anggaran RS</h3>' + tabelVarian(f) + bagianTambahKeluarga() + '</section>';
   if (!f.all.length) {
     return h + '<p class="kosong-info">Tidak ada usulan RS yang cocok dengan keluarga ini pada filter saat ini. Bila Anda yakin ada pasarnya, periksa pemetaan produk baku (tab Per produk) atau longgarkan filter provinsi.</p>';
   }
   h += '<section><h3>Posisi anggaran dan saran harga</h3>' + saranHtml(f) + '</section>';
+  if (o.halaman) h += penyediaHtml(f);
   var by = {}, prov = {}, rsM = {};
   f.all.forEach(function (r) { (by[r.produk] || (by[r.produk] = [])).push(r); });
   f.ok.forEach(function (r) {
@@ -709,7 +714,7 @@ function detailPeluang(f) {
     '</tbody></table></div></section>';
   // periksa usulan: operator membuka sumber RAB lalu memastikan usulan ini memang produk yang dimaksud
   var kk = 'kel:' + f.key + ':periksa', lk = lainBatas(kk, BATAS_PERIKSA), us = f.all.slice().sort(function (a, b) { return b.harga - a.harga; });
-  h += '<section><h3>Periksa usulan (' + us.length + ')</h3><p class="bantu">Klik kode RAB untuk membuka sumbernya, lalu pastikan produknya. Bila keliru, ketik produk kami yang benar dan klik Pindahkan.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS dan nama usulan</th><th class="num">Harga satuan</th><th>Sumber RAB</th><th>Koreksi</th></tr></thead><tbody>' +
+  h += '<section class="aksi-internal"><h3>Periksa usulan (' + us.length + ')</h3><p class="bantu">Klik kode RAB untuk membuka sumbernya, lalu pastikan produknya. Bila keliru, ketik produk kami yang benar dan klik Pindahkan.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS dan nama usulan</th><th class="num">Harga satuan</th><th>Sumber RAB</th><th>Koreksi</th></tr></thead><tbody>' +
     us.slice(0, lk).map(function (r) {
       var k = kunciR(r), c = KOR[k], ke = esc(k);
       var tanda = !c ? 'otomatis' : c.s === 'VALID' ? 'sudah dinyatakan benar' : 'dialihkan ke ' + esc(c.p);
@@ -749,15 +754,69 @@ function simpanKeluarga(items) {
   });
 }
 
+/* ---------------- halaman produk (internal; dasar untuk presentasi) ---------------- */
+function kpiHalaman(f) {
+  var unit = f.ok.reduce(function (a, r) { return a + r.qty; }, 0), prov = uniq(f.ok.map(function (r) { return r.prov; })).length;
+  var k = function (judul, nilai, cat) { return '<div class="kpi-h"><span>' + judul + '</span><b>' + nilai + '</b>' + (cat ? '<small>' + cat + '</small>' : '') + '</div>'; };
+  return '<div class="kpi-halaman">' +
+    k('RS yang anggarannya cukup', f.rsOk.size + ' / ' + f.rsAll.size, 'dari RS yang mengusulkan') +
+    k('Usulan yang cukup', f.ok.length + ' / ' + f.all.length, f.all.length ? Math.round(f.cakupan * 100) + '% dari usulan' : 'belum ada usulan') +
+    k('Unit usulan yang cukup', ni.format(unit), prov + ' provinsi') +
+    k('Median anggaran RS', f.all.length ? rp(f.med) : '–', f.all.length ? Math.round(100 * f.med / f.hmin) + '% dari harga varian termurah' : '') +
+    k('Harga produk kami', f.hmin === f.hmaks ? rp(f.hmin) : rp(f.hmin) + ' – ' + rp(f.hmaks), f.members.length + ' varian') + '</div>';
+}
+function penyediaHtml(f) {   // pembanding: penyedia / produk acuan e-katalog yang dipakai RS sebagai dasar harga
+  var by = {};
+  f.all.forEach(function (r) {
+    var L = daftarLink(r.link), nm = r.penyedia || (L.length ? namaDariUrl(L[0]) : '');
+    if (!nm) return;
+    var o = by[nm] || (by[nm] = { nama: nm, hg: [], rs: new Set(), url: '' });
+    o.hg.push(r.harga); o.rs.add(r.rs);
+    if (!o.url && L.length && /^https?:\/\//i.test(L[0])) o.url = L[0];
+  });
+  var ks = Object.keys(by).sort(function (a, b) { return by[b].hg.length - by[a].hg.length; });
+  if (!ks.length) return '';
+  var kk = 'kel:' + f.key + ':penyedia', lb = lainBatas(kk, BATAS_LIST);
+  return '<section><h3>Pembanding di RAB: penyedia acuan yang dipakai RS</h3><table class="banding"><thead><tr><th>Penyedia / produk acuan</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah usulan</th></tr></thead><tbody>' +
+    ks.slice(0, lb).map(function (k) {
+      var o = by[k];
+      return '<tr><td>' + (o.url ? '<a class="pv" target="_blank" rel="noopener" href="' + esc(o.url) + '">' + esc(o.nama) + '</a>' : esc(o.nama)) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(median(o.hg)) + '</td></tr>';
+    }).join('') + '</tbody></table>' + lainTombol(kk, ks.length, BATAS_LIST) + '</section>';
+}
+function renderHalaman(rows) {
+  if (S.jenis !== 'Alat Kesehatan') {
+    $('#panel').innerHTML = '<div class="kosong-besar"><b>Halaman produk tersedia untuk alat kesehatan</b>Ganti jenis ke Alat kesehatan.</div>'; return;
+  }
+  var semua = peluang(rows), f = semua.filter(function (x) { return x.key === S.hal; })[0];
+  var h = '<div class="hal-keluar"><button type="button" class="btn" data-pres="1">Keluar dari mode presentasi</button></div>' +
+    '<section class="hal-bar aksi-internal"><label>Pilih produk kami<input type="text" id="pilihHal" list="dlProduk" autocomplete="off" placeholder="Ketik nama produk, mis. fox pro" value="' + esc(f ? f.nama : '') + '"></label>' +
+    '<button type="button" class="btn" data-tab="peluang">Daftar peluang</button>' +
+    (f ? '<button type="button" class="btn" data-pres="1">Mode presentasi</button><button type="button" class="btn" data-cetak="1">Cetak / simpan PDF</button>' : '') + '</section>' + daftarProdukOpsi();
+  if (!f) {
+    var rank = { tinggi: 0, sedang: 1, rendah: 2, tidak: 3 };
+    var cepat = semua.filter(function (x) { return x.all.length; }).sort(function (a, b) { return rank[a.indeks] - rank[b.indeks] || b.rsOk.size - a.rsOk.size; }).slice(0, 8);
+    h += '<div class="kosong-besar"><b>' + (S.hal ? 'Produk tidak ditemukan pada filter ini' : 'Pilih produk kami') + '</b>Ketik nama produk di kotak atas, atau pilih salah satu di bawah.</div>';
+    if (cepat.length) h += '<div class="pilih-cepat">' + cepat.map(function (x) { return '<button type="button" class="btn" data-halaman="' + esc(x.key) + '">' + esc(x.nama) + '</button>'; }).join('') + '</div>';
+    $('#panel').innerHTML = h; return;
+  }
+  h += '<header class="hal-kepala"><div><h2>' + esc(f.nama) + '</h2><p>' + f.members.length + ' varian · stok ' + ni.format(f.stok) + '</p></div>' +
+    '<div class="hal-pil"><span class="pil s-' + PIL_INDEKS[f.indeks] + '">' + INDEKS_PANJANG[f.indeks] + '</span> <span class="pil s-' + f.status + '">' + STATUS[f.status] + '</span></div></header>';
+  h += kpiHalaman(f);
+  h += '<p class="hal-sumber">Sumber: usulan RAB rumah sakit pada filter terpilih, toleransi harga ' + S.tol + '%. Peluang adalah indeks dari bukti di RAB, bukan probabilitas menang: RAB belum tentu menjadi pembelian.</p>';
+  h += detailPeluang(f, { halaman: true });
+  $('#panel').innerHTML = h;
+}
+
 /* ---------------- render utama ---------------- */
 function render() {
-  if (S.tab === 'peluang' && !INT) S.tab = 'produk';
+  if ((S.tab === 'peluang' || S.tab === 'halaman') && !INT) S.tab = 'produk';
   var rows = baris();
   hitungEdges(rows);
   renderFilter();
   renderRingkas(rows);
   if (S.tab === 'produk') renderProduk(rows); else if (S.tab === 'ruangan') renderRuangan(rows);
-  else if (S.tab === 'peluang') renderPeluang(rows); else renderData(rows);
+  else if (S.tab === 'peluang') renderPeluang(rows); else if (S.tab === 'halaman') renderHalaman(rows); else renderData(rows);
+  document.body.classList.toggle('presentasi', S.tab === 'halaman' && !!S.pres);
   simpanHash();
 }
 
@@ -967,6 +1026,11 @@ function pasangEvent() {
     if (host && t.matches('[data-ddv]')) {
       ddUbah(host, function (arr) { var v = t.dataset.ddv, i = arr.indexOf(v); if (t.checked && i < 0) arr.push(v); if (!t.checked && i >= 0) arr.splice(i, 1); });
     } else if (t.name === 'jenis') { S.jenis = t.value; S.ruang = []; S.produk = []; S.buka = null; S.band = null; S.gap = false; S.st = ''; render(); }
+    else if (t.id === 'pilihHal') {
+      var pH = PROD_BY[(t.value || '').trim()];
+      if (!pH) { if ((t.value || '').trim()) banner('Pilih nama produk dari petunjuk yang muncul saat mengetik.'); return; }
+      banner(''); S.hal = kunciKel(pH.nama); render();
+    }
     else if (t.name === 'bgtipe') { BG_TIPE = t.value === 'xls' ? 'xls' : 'link'; $('#bgHasil').innerHTML = ''; renderBagikan(); }
     else if (t.name === 'ukur') { S.ukur = t.value; render(); }
     else if (t.name === 'pajak') { S.pajak = t.value; S.band = null; render(); }
@@ -1024,6 +1088,9 @@ function pasangEvent() {
       var agL = agregat(baris()).filter(function (x) { return x.nama === nmL; })[0];
       if (dL && agL) $('[data-detail]', dL).innerHTML = detail(agL, punyaKatalog());
     }
+    else if (t.dataset.halaman !== undefined) { S.tab = 'halaman'; S.hal = t.dataset.halaman; render(); window.scrollTo(0, 0); }
+    else if (t.dataset.pres !== undefined) { S.pres = !S.pres; render(); window.scrollTo(0, 0); }
+    else if (t.dataset.cetak !== undefined) window.print();
     else if (t.dataset.koreksi) {
       var stK = t.dataset.koreksi, itK = { kunci: t.dataset.kunci, status: stK };
       if (stK === 'KOREKSI') {
@@ -1190,6 +1257,10 @@ var H_SEL = [
   ['[data-kel-keluar]', 'Pisahkan varian ini menjadi keluarga sendiri.'],
   ['[data-kel-auto]', 'Kembali ke pengelompokan otomatis untuk produk ini.'],
   ['[data-lain]', 'Tampilkan atau sembunyikan sisanya.'],
+  ['[data-halaman]', 'Buka halaman khusus produk ini (bisa dipakai untuk presentasi).'],
+  ['[data-pres]', 'Tampilkan halaman tanpa panel filter dan tombol kerja, cocok untuk presentasi.'],
+  ['[data-cetak]', 'Cetak halaman ini atau simpan sebagai PDF lewat dialog cetak browser.'],
+  ['#pilihHal', 'Ketik nama produk kami lalu pilih dari petunjuk untuk berpindah halaman.'],
   ['[data-par=minrs]', 'Jumlah RS terjangkau minimal agar produk dianggap punya pasar.'],
   ['[data-par=ps]', 'Urutan daftar produk kami.'],
   ['.cat-asumsi', 'Cara membaca angka peluang.'],
@@ -1278,7 +1349,7 @@ function muatInternal() {
     tampilkan();
     api('koreksi_baca', { sesi: SESI }).then(function (k) {
       KOR = k.koreksi || {}; KEL = k.keluarga || {};
-      if (S.tab === 'peluang') render();
+      if (S.tab === 'peluang' || S.tab === 'halaman') render();
     }).catch(function () { /* Apps Script koreksi belum dipasang: fitur koreksi tetap jalan di sesi ini, tanpa penyimpanan */ });
   }).catch(galatApi);
 }
