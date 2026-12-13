@@ -10,6 +10,7 @@
   --fokus: #1b4fd8;
   --b0: #d7ebe7; --b1: #aad6cf; --b2: #74bab3; --b3: #3f9b98;
   --b4: #1f7b7e; --b5: #135d67; --b6: #0c434e; --b7: #082d37;
+  --tosca: #1b7f7c; --tosca-hover: #14625f; --tosca-ink: #ffffff; --tosca-teks: #1b7f7c;
   --font-judul: 'Bricolage Grotesque', 'Segoe UI', system-ui, sans-serif;
   --font-isi: 'Public Sans', 'Segoe UI', system-ui, sans-serif;
 }
@@ -26,6 +27,7 @@
     --fokus: #7ea2ff;
     --b0: #17383c; --b1: #1b4d52; --b2: #22696d; --b3: #2f878a;
     --b4: #46a3a3; --b5: #6dbdb9; --b6: #9bd3cf; --b7: #c6e8e4;
+    --tosca: #4fc3bd; --tosca-hover: #6fd6d0; --tosca-ink: #04201f; --tosca-teks: #6fd6d0;
   }
 }
 * { box-sizing: border-box; }
@@ -255,8 +257,13 @@ dialog.lebar { max-width: 760px; max-height: calc(100vh - 32px); overflow: auto;
 @media (prefers-color-scheme: dark) { .status-t.AKTIF { color: #7be3a4; } }
 
 /* sumber RAB */
-.kode { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--bench); white-space: nowrap; text-decoration: none; color: var(--ink); }
-a.kode:hover { border-color: var(--ink-2); }
+.kode { font-family: var(--font-isi); font-size: 14px; font-weight: 600; line-height: 1.2; border: 1px solid var(--tosca); border-radius: 8px; padding: 7px 12px; background: var(--tosca); color: var(--tosca-ink); white-space: nowrap; text-decoration: none; }
+a.kode { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; box-shadow: 0 1px 2px rgba(8, 45, 55, .25); transition: background-color .15s, box-shadow .15s, transform .15s; }
+a.kode .ikon { font-size: 15px; line-height: 1; }
+a.kode:hover { background: var(--tosca-hover); border-color: var(--tosca-hover); box-shadow: 0 2px 6px rgba(8, 45, 55, .3); transform: translateY(-1px); }
+a.kode:active { transform: none; box-shadow: none; }
+.kode.nonaktif { display: inline-flex; align-items: center; min-height: 34px; background: transparent; color: var(--ink-2); border: 1px dashed var(--line); font-weight: 500; box-shadow: none; cursor: default; }
+td .kode + .kecil, .kode + .kecil { margin-top: 5px; }
 
 /* peluang */
 .par-peluang { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: end; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; }
@@ -276,7 +283,7 @@ a.kode:hover { border-color: var(--ink-2); }
 .pil.s-ada { color: #14703a; } .pil.s-kecil { color: #8a6a00; } .pil.s-mahal { color: #a34414; } .pil.s-tidak { color: var(--ink-2); }
 @media (prefers-color-scheme: dark) { .pil.s-ada { color: #7be3a4; } .pil.s-kecil { color: #ffd277; } .pil.s-mahal { color: #ffb48a; } }
 .kepala-peluang, .baris-peluang > summary {
-  display: grid; grid-template-columns: minmax(190px, 1.6fr) 100px 80px 70px 110px 110px minmax(120px, .8fr); gap: 12px; align-items: center;
+  display: grid; grid-template-columns: minmax(200px, 1.5fr) minmax(140px, 160px) 84px 92px 110px 84px minmax(150px, .9fr); gap: 12px; align-items: center;
 }
 .kepala-peluang { padding: 0 14px 6px; font-size: 12.5px; color: var(--ink-2); }
 .baris-peluang { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
@@ -298,3 +305,47 @@ a.kode:hover { border-color: var(--ink-2); }
 .tabel td a.pv { display: block; white-space: nowrap; }
 .tabel td a.pv + a.pv { margin-top: 2px; }
 th[title], #ringkas div[title], .chip-aktif .c[title], .statistik div[title], .label-tangga span[title] { cursor: help; }
+
+/* elemen yang disembunyikan lewat atribut hidden harus benar-benar hilang (mis. kolom Berlaku di Bagikan Excel) */
+[hidden] { display: none !important; }
+
+/* perbandingan produk sendiri: tombol Lainnya */
+.tautan.lainnya { display: inline-flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 13.5px; font-weight: 600; color: var(--tosca-teks); text-decoration: none; padding: 5px 10px; border: 1px solid var(--tosca-teks); border-radius: 999px; background: transparent; }
+.tautan.lainnya::after { content: '\25BE'; font-size: 12px; }
+.tautan.lainnya[aria-expanded="true"]::after { content: '\25B4'; }
+.tautan.lainnya:hover { background: var(--tosca); border-color: var(--tosca); color: var(--tosca-ink); }
+
+/* tabel perbandingan lebih mudah dibaca */
+.banding tbody tr:hover { background: color-mix(in srgb, var(--tosca) 8%, transparent); }
+.banding td:first-child { min-width: 220px; }
+
+/* dialog Bagikan: pilihan Tautan / File Excel */
+#bgTipe { max-width: 320px; }
+#dlgBagikan .grup:has(#bgTipe) { padding-left: 0; padding-right: 0; border-bottom: 0; }
+
+/* ---------- Peluang per keluarga produk ---------- */
+.baris-peluang > summary .nama small { display: block; color: var(--ink-2); font-size: 12.5px; font-weight: 400; }
+.par-peluang #cariKel { width: 230px; }
+.detail section { min-width: 0; }
+.detail section > h3 + .tabel-bungkus, .detail section > h3 + .banding, .detail section > h3 + .saran { margin-top: 0; }
+
+/* sebaran anggaran RS per varian */
+.jalur { display: block; min-width: 120px; height: 8px; background: var(--line-2); border-radius: 4px; overflow: hidden; }
+.batang { display: block; height: 100%; min-width: 3px; border-radius: 4px; background: var(--tosca); }
+.batang.bawah { background: var(--ours); }
+.batang.kosong { min-width: 0; }
+.tabel tr.baris-bawah td { background: color-mix(in srgb, var(--ours) 12%, transparent); }
+
+/* saran harga dan posisi anggaran */
+.saran { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13.5px; line-height: 1.55; }
+.saran li::marker { color: var(--tosca-teks); }
+
+/* koreksi usulan dan penggabungan keluarga */
+.koreksi { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 8px; }
+.tabel .koreksi { margin-top: 0; min-width: 340px; }
+.koreksi input[type=text] { flex: 1 1 230px; min-width: 180px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bench); color: var(--ink); }
+.koreksi input[type=text]:focus-visible { outline: 2px solid var(--fokus); outline-offset: 1px; }
+.koreksi .btn { padding: 5px 12px; font-size: 13px; }
+.tabel .tautan:not(.lainnya), .koreksi .tautan:not(.lainnya) { background: none; border: 0; padding: 4px 2px; font: inherit; font-size: 13px; color: var(--tosca-teks); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.tabel .tautan:not(.lainnya):hover, .koreksi .tautan:not(.lainnya):hover { color: var(--tosca-hover); }
+@media (max-width: 900px) { .tabel .koreksi { min-width: 0; } .jalur { min-width: 80px; } }
