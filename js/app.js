@@ -648,6 +648,49 @@ function daftarProdukOpsi() {   // dlProduk: untuk mencari; dlSemua: untuk memas
   function opsi(p) { return '<option value="' + esc(p.nama) + '">' + esc(labelStatus(p)) + '</option>'; }
   return '<datalist id="dlProduk">' + produkAktif().map(opsi).join('') + '</datalist><datalist id="dlSemua">' + produkBerharga().map(opsi).join('') + '</datalist>';
 }
+function kompetitorHtml(rows) {   // produk & penyedia kompetitor yang paling sering dijadikan acuan harga oleh RS (kolom Link dan Penyedia di RAB)
+  var P = {}, V = {}, nBaris = 0, nTanpa = 0;
+  function kunciUrl(u) { return String(u).replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase(); }
+  rows.forEach(function (r) {
+    if (r.jenis !== 'Alat Kesehatan') return;
+    nBaris++;
+    var L = uniq(daftarLink(r.link).filter(function (u) { return /^https?:\/\//i.test(u); }));
+    if (!L.length) { nTanpa++; return; }
+    var sudahV = {};
+    L.forEach(function (u, i) {
+      var kp = kunciUrl(u), kv = slugPenyedia(u) || kp.replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
+      var nmV = i === 0 && r.penyedia ? r.penyedia : namaDariUrl(u);
+      var p = P[kp] || (P[kp] = { url: u, nama: slugProduk(u) || namaDariUrl(u), vendor: nmV, hg: [], rs: new Set(), baku: {} });
+      p.hg.push(r.harga); p.rs.add(r.rs);
+      var bk = r.produk || r.asal || '';
+      if (bk) p.baku[bk] = (p.baku[bk] || 0) + 1;
+      var v = V[kv] || (V[kv] = { nama: nmV, hg: [], rs: new Set(), prod: new Set() });
+      if (!sudahV[kv]) { sudahV[kv] = 1; v.hg.push(r.harga); v.rs.add(r.rs); }   // satu usulan dihitung sekali per penyedia
+      v.prod.add(kp);
+    });
+  });
+  var pk = Object.keys(P).sort(function (a, b) { return P[b].hg.length - P[a].hg.length || P[b].rs.size - P[a].rs.size; });
+  var vk = Object.keys(V).sort(function (a, b) { return V[b].hg.length - V[a].hg.length || V[b].rs.size - V[a].rs.size; });
+  var judul = '<h3 class="sub-judul">Produk kompetitor yang paling sering diacu RS</h3>';
+  if (!pk.length) return judul + '<p class="kosong-info">Tidak ada usulan alat kesehatan pada filter ini yang mencantumkan tautan produk acuan.</p>';
+  var med = function (o) { return median(o.hg.filter(function (x) { return x > 0; })); };
+  var h = judul + '<p class="bantu">Dihitung dari tautan acuan e-katalog di RAB pada filter yang aktif: ' + ni.format(nBaris - nTanpa) + ' dari ' + ni.format(nBaris) + ' usulan alat kesehatan mencantumkan acuan. Satu usulan dihitung sekali per produk. Harga tengah adalah anggaran RS yang mengacu ke produk itu, bukan daftar harga resmi penyedia.</p>';
+  var bp = lainBatas('komp:produk', 10);
+  h += '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk kompetitor</th><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah di RAB</th><th>Paling sering untuk produk baku</th></tr></thead><tbody>' +
+    pk.slice(0, bp).map(function (k) {
+      var o = P[k];
+      var bk = Object.keys(o.baku).sort(function (a, b) { return o.baku[b] - o.baku[a]; }).slice(0, 3)
+        .map(function (n) { return esc(n) + ' (' + o.baku[n] + ')'; }).join(', ');
+      return '<tr><td>' + acuanItem(o.url, o.nama, o.vendor + ' \u2014 ' + o.nama, '') + '</td><td>' + esc(o.vendor) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(med(o)) + '</td><td>' + (bk || '\u2013') + '</td></tr>';
+    }).join('') + '</tbody></table></div>' + lainTombol('komp:produk', pk.length, 10);
+  var bv = lainBatas('komp:penyedia', 10);
+  h += '<h3 class="sub-judul">Penyedia kompetitor yang paling sering diacu</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Produk berbeda</th><th class="num">Harga tengah di RAB</th></tr></thead><tbody>' +
+    vk.slice(0, bv).map(function (k) {
+      var o = V[k];
+      return '<tr><td>' + esc(o.nama) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + o.prod.size + '</td><td class="num">' + rp(med(o)) + '</td></tr>';
+    }).join('') + '</tbody></table></div>' + lainTombol('komp:penyedia', vk.length, 10);
+  return h;
+}
 function renderPeluang(rows) {
   if (S.jenis !== 'Alat Kesehatan') {
     $('#panel').innerHTML = '<div class="kosong-besar"><b>Peluang dihitung untuk alat kesehatan</b>Ganti jenis ke Alat kesehatan.</div>'; return;
@@ -698,6 +741,7 @@ function renderPeluang(rows) {
     });
     if (tl.length > tampil.peluang) h += '<button type="button" class="btn lanjut" id="lanjutPeluang">Tampilkan ' + Math.min(60, tl.length - tampil.peluang) + ' lagi (sisa ' + (tl.length - tampil.peluang) + ')</button>';
   }
+  h += kompetitorHtml(rows);
   // permintaan yang belum punya produk kami (usulan yang tidak terhitung pada keluarga mana pun)
   var cbg = {};
   var gap = agregat(rows.filter(function (r) { return r.jenis === 'Alat Kesehatan' && !targetProduk(r, cbg).length; }))
