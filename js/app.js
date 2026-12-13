@@ -314,7 +314,7 @@ function slugProduk(u) {                       // nama produk dari tautan e-kata
 function slugPenyedia(u) { var m = String(u).match(/katalog\.inaproc\.id\/([^\/?#]+)/i); return m ? m[1].toLowerCase() : ''; }
 function acuanItem(u, label, judul, sub) {          // satu tautan acuan: klik = pratinjau di samping, Ctrl+klik = tab baru
   return '<span class="acuan"><a class="pv" href="' + esc(u) + '" target="_blank" rel="noopener" data-pv="' + esc(u) + '" data-pvj="' + esc(judul || label) +
-    '" title="Klik: pratinjau di samping. Shift+klik: pratinjau di halaman. Ctrl+klik: tab baru. ' + esc(u) + '">' + esc(label) + '</a>' +
+    '" title="Klik: buka di jendela samping (dipakai ulang untuk tautan berikutnya). Ctrl+klik: tab baru. Shift+klik: tampilkan di halaman (hanya jika situsnya mengizinkan). ' + esc(u) + '">' + esc(label) + '</a>' +
     '<a class="pv-luar" href="' + esc(u) + '" target="_blank" rel="noopener" title="Buka di tab baru" aria-label="Buka di tab baru">\u2197</a></span>' +
     (sub ? '<div class="kecil" title="Nama produk di tautan e-katalog">' + esc(sub) + '</div>' : '');
 }
@@ -1293,20 +1293,19 @@ function pasangEvent() {
   $('#dlgMasuk').addEventListener('cancel', function (e) { e.preventDefault(); });
 }
 
-/* ---------------- pratinjau tautan acuan (verifikasi cepat) ---------------- */
-function pvPref() { try { return localStorage.getItem('rab_pv') || 'panel'; } catch (e) { return 'panel'; } }
-function pvSimpanPref(v) { try { localStorage.setItem('rab_pv', v); } catch (e) { /* abaikan */ } }
+/* ---------------- pratinjau tautan acuan (verifikasi cepat): jendela samping ---------------- */
+var PV_POP = null;
 function pvPanel() {
   var p = document.getElementById('pvPanel');
   if (p) return p;
   p = document.createElement('aside');
-  p.id = 'pvPanel'; p.hidden = true; p.setAttribute('aria-label', 'Pratinjau produk acuan');
+  p.id = 'pvPanel'; p.hidden = true; p.setAttribute('aria-label', 'Pratinjau di halaman');
   p.innerHTML = '<div class="pv-kepala"><div class="pv-judul" id="pvJudul"></div><div class="pv-aksi">' +
-    '<button type="button" class="btn" data-pv-jendela title="Buka di jendela terpisah di sisi kanan layar. Klik produk berikutnya dan jendela yang sama dipakai ulang.">Jendela samping</button>' +
+    '<button type="button" class="btn" data-pv-jendela title="Buka di jendela terpisah di sisi kanan layar.">Jendela samping</button>' +
     '<a class="btn" id="pvLuar" target="_blank" rel="noopener" title="Buka di tab baru">Tab baru \u2197</a>' +
-    '<button type="button" class="btn" data-pv-tutup title="Tutup pratinjau (Esc)" aria-label="Tutup pratinjau">\u00d7</button></div></div>' +
-    '<p class="bantu pv-info">Bila kotak di bawah kosong atau menolak tampil, e-katalog melarang dibuka di dalam halaman lain. Pakai <b>Jendela samping</b>.</p>' +
-    '<iframe id="pvFrame" title="Pratinjau produk acuan" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe>';
+    '<button type="button" class="btn" data-pv-tutup title="Tutup (Esc)" aria-label="Tutup">\u00d7</button></div></div>' +
+    '<p class="bantu pv-info">Bila kotak di bawah kosong atau menolak tampil, situs itu melarang dibuka di dalam halaman lain (e-katalog termasuk). Pakai <b>Jendela samping</b>.</p>' +
+    '<iframe id="pvFrame" title="Pratinjau" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe>';
   document.body.appendChild(p);
   return p;
 }
@@ -1315,13 +1314,19 @@ function pvTutup() {
   if (p) { p.hidden = true; $('#pvFrame').src = 'about:blank'; }
   document.body.classList.remove('pv-buka');
 }
-function pvJendela(url) {                       // jendela terpisah di sisi kanan; nama sama = dipakai ulang untuk tautan berikutnya
+function pvJendela(url) {                       // jendela terpisah di sisi kanan layar; satu jendela dipakai ulang untuk semua tautan
+  banner('');
+  if (PV_POP && !PV_POP.closed) {
+    try { PV_POP.location.href = url; PV_POP.focus(); return; } catch (e) { PV_POP = null; }
+  }
   var lebar = Math.min(760, Math.round(screen.availWidth * 0.5));
-  var fitur = 'popup=yes,noopener,width=' + lebar + ',height=' + screen.availHeight + ',left=' + ((screen.availLeft || 0) + screen.availWidth - lebar) + ',top=' + (screen.availTop || 0);
-  window.open(url, 'pratinjauAcuan', fitur);
+  var fitur = 'popup=yes,width=' + lebar + ',height=' + screen.availHeight + ',left=' + ((screen.availLeft || 0) + screen.availWidth - lebar) + ',top=' + (screen.availTop || 0);
+  PV_POP = window.open('about:blank', 'pratinjauAcuan', fitur);
+  if (!PV_POP) { banner('Browser memblokir jendela baru. Izinkan pop-up untuk situs ini, lalu klik tautannya lagi.'); return; }
+  try { PV_POP.opener = null; } catch (e) { /* abaikan */ }     // situs tujuan tidak boleh mengendalikan halaman ini
+  PV_POP.location.href = url;
 }
-function pvBuka(url, judul) {
-  if (pvPref() === 'jendela') { pvTutup(); pvJendela(url); return; }
+function pvPanelBuka(url, judul) {              // hanya untuk situs yang mengizinkan ditampilkan di dalam halaman lain
   var p = pvPanel();
   p.hidden = false; document.body.classList.add('pv-buka');
   $('#pvJudul').textContent = judul || url; $('#pvJudul').title = judul || url;
@@ -1334,14 +1339,14 @@ function pasangPratinjau() {
     if (a) {
       if (e.ctrlKey || e.metaKey || e.button !== 0) return;       // tab baru seperti biasa
       e.preventDefault();
-      if (e.shiftKey) pvSimpanPref('panel');
-      pvBuka(a.dataset.pv, a.dataset.pvj);
+      if (e.shiftKey) pvPanelBuka(a.dataset.pv, a.dataset.pvj);
+      else { pvTutup(); pvJendela(a.dataset.pv); }
       return;
     }
     var b = e.target.closest && e.target.closest('button');
     if (!b) return;
     if (b.matches('[data-pv-tutup]')) pvTutup();
-    else if (b.matches('[data-pv-jendela]')) { var u = $('#pvLuar').href; pvSimpanPref('jendela'); pvTutup(); pvJendela(u); }
+    else if (b.matches('[data-pv-jendela]')) { var u = $('#pvLuar').href; pvTutup(); pvJendela(u); }
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && document.body.classList.contains('pv-buka') && !document.querySelector('dialog[open]')) pvTutup();
