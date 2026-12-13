@@ -648,7 +648,7 @@ function daftarProdukOpsi() {   // dlProduk: untuk mencari; dlSemua: untuk memas
   function opsi(p) { return '<option value="' + esc(p.nama) + '">' + esc(labelStatus(p)) + '</option>'; }
   return '<datalist id="dlProduk">' + produkAktif().map(opsi).join('') + '</datalist><datalist id="dlSemua">' + produkBerharga().map(opsi).join('') + '</datalist>';
 }
-function kompetitorHtml(rows) {   // produk & penyedia kompetitor yang paling sering dijadikan acuan harga oleh RS (kolom Link dan Penyedia di RAB)
+function kompetitorHtml(rows) {   // produk & penyedia kompetitor yang paling sering dijadikan acuan harga oleh RS (kolom Link dan Penyedia di RAB); baris bisa dibuka untuk rincian
   var P = {}, V = {}, nBaris = 0, nTanpa = 0;
   function kunciUrl(u) { return String(u).replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase(); }
   rows.forEach(function (r) {
@@ -660,34 +660,59 @@ function kompetitorHtml(rows) {   // produk & penyedia kompetitor yang paling se
     L.forEach(function (u, i) {
       var kp = kunciUrl(u), kv = slugPenyedia(u) || kp.replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
       var nmV = i === 0 && r.penyedia ? r.penyedia : namaDariUrl(u);
-      var p = P[kp] || (P[kp] = { url: u, nama: slugProduk(u) || namaDariUrl(u), vendor: nmV, hg: [], rs: new Set(), baku: {} });
-      p.hg.push(r.harga); p.rs.add(r.rs);
+      var p = P[kp] || (P[kp] = { key: kp, url: u, nama: slugProduk(u) || namaDariUrl(u), vendor: nmV, kv: kv, hg: [], rs: new Set(), qty: 0, nilai: 0, baku: {}, rows: [] });
+      p.hg.push(r.harga); p.rs.add(r.rs); p.qty += r.qty; p.nilai += r.total; p.rows.push(r);
       var bk = r.produk || r.asal || '';
       if (bk) p.baku[bk] = (p.baku[bk] || 0) + 1;
-      var v = V[kv] || (V[kv] = { nama: nmV, hg: [], rs: new Set(), prod: new Set() });
-      if (!sudahV[kv]) { sudahV[kv] = 1; v.hg.push(r.harga); v.rs.add(r.rs); }   // satu usulan dihitung sekali per penyedia
-      v.prod.add(kp);
+      var v = V[kv] || (V[kv] = { key: kv, nama: nmV, hg: [], rs: new Set(), qty: 0, nilai: 0, prod: [] });
+      if (!sudahV[kv]) { sudahV[kv] = 1; v.hg.push(r.harga); v.rs.add(r.rs); v.qty += r.qty; v.nilai += r.total; }   // satu usulan dihitung sekali per penyedia
+      if (v.prod.indexOf(p) < 0) v.prod.push(p);
     });
   });
-  var pk = Object.keys(P).sort(function (a, b) { return P[b].hg.length - P[a].hg.length || P[b].rs.size - P[a].rs.size; });
-  var vk = Object.keys(V).sort(function (a, b) { return V[b].hg.length - V[a].hg.length || V[b].rs.size - V[a].rs.size; });
+  var urutP = function (a, b) { return b.hg.length - a.hg.length || b.rs.size - a.rs.size || b.qty - a.qty; };
+  var pk = Object.keys(P).map(function (k) { return P[k]; }).sort(urutP);
+  var vk = Object.keys(V).map(function (k) { return V[k]; }).sort(urutP);
   var judul = '<h3 class="sub-judul">Produk kompetitor yang paling sering diacu RS</h3>';
   if (!pk.length) return judul + '<p class="kosong-info">Tidak ada usulan alat kesehatan pada filter ini yang mencantumkan tautan produk acuan.</p>';
   var med = function (o) { return median(o.hg.filter(function (x) { return x > 0; })); };
-  var h = judul + '<p class="bantu">Dihitung dari tautan acuan e-katalog di RAB pada filter yang aktif: ' + ni.format(nBaris - nTanpa) + ' dari ' + ni.format(nBaris) + ' usulan alat kesehatan mencantumkan acuan. Satu usulan dihitung sekali per produk. Harga tengah adalah anggaran RS yang mengacu ke produk itu, bukan daftar harga resmi penyedia.</p>';
+  var panah = function (buka) { return buka ? '\u25BE ' : '\u25B8 '; };
+  var h = judul + '<p class="bantu">Dihitung dari tautan acuan e-katalog di RAB pada filter yang aktif: ' + ni.format(nBaris - nTanpa) + ' dari ' + ni.format(nBaris) + ' usulan alat kesehatan mencantumkan acuan. Satu usulan dihitung sekali per produk. Klik nama untuk melihat rinciannya. Harga tengah adalah anggaran RS yang mengacu ke produk itu, bukan daftar harga resmi penyedia.</p>';
+
+  // rincian produk: daftar usulan RS yang mengacu ke produk itu
+  function rincianProduk(o) {
+    var kk = 'kd:pl:' + o.key, bt = lainBatas(kk, 20);
+    var rs = o.rows.slice().sort(function (a, b) { return b.total - a.total; });
+    return '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Ruangan</th><th>Produk baku / nama asal</th><th class="num">Qty</th><th class="num">Harga satuan</th><th class="num">Total</th><th>Sumber RAB</th></tr></thead><tbody>' +
+      rs.slice(0, bt).map(function (r) {
+        return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + (r.prov ? ', ' + esc(r.prov) : '') + '</div></td><td>' + esc(r.ruang) + '</td><td>' + esc(r.produk) + (r.asal && r.asal !== r.produk ? '<div class="kecil">' + esc(r.asal) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + '</td><td class="num">' + rp(r.harga) + '</td><td class="num">' + rp(r.total) + '</td><td>' + sumberHtml(r) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' + lainTombol(kk, rs.length, 20);
+  }
+  // rincian penyedia: semua produk penyedia itu yang disebut RS, beserta volumenya
+  function rincianPenyedia(v) {
+    var kk = 'kd:vl:' + v.key, bt = lainBatas(kk, 20);
+    var L = v.prod.slice().sort(urutP);
+    return '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk yang disebut</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Unit</th><th class="num">Harga tengah di RAB</th><th class="num">Total nilai</th><th>Paling sering untuk produk baku</th></tr></thead><tbody>' +
+      L.slice(0, bt).map(function (o) {
+        var bk = Object.keys(o.baku).sort(function (a, b) { return o.baku[b] - o.baku[a]; }).slice(0, 3).map(function (n) { return esc(n) + ' (' + o.baku[n] + ')'; }).join(', ');
+        return '<tr><td>' + acuanItem(o.url, o.nama, o.vendor + ' \u2014 ' + o.nama, '') + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + ni.format(o.qty) + '</td><td class="num">' + rp(med(o)) + '</td><td class="num">' + rp(o.nilai) + '</td><td>' + (bk || '\u2013') + '</td></tr>';
+      }).join('') + '</tbody></table></div>' + lainTombol(kk, L.length, 20);
+  }
+
   var bp = lainBatas('komp:produk', 10);
-  h += '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk kompetitor</th><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah di RAB</th><th>Paling sering untuk produk baku</th></tr></thead><tbody>' +
-    pk.slice(0, bp).map(function (k) {
-      var o = P[k];
-      var bk = Object.keys(o.baku).sort(function (a, b) { return o.baku[b] - o.baku[a]; }).slice(0, 3)
-        .map(function (n) { return esc(n) + ' (' + o.baku[n] + ')'; }).join(', ');
-      return '<tr><td>' + acuanItem(o.url, o.nama, o.vendor + ' \u2014 ' + o.nama, '') + '</td><td>' + esc(o.vendor) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(med(o)) + '</td><td>' + (bk || '\u2013') + '</td></tr>';
+  h += '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk kompetitor</th><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Unit</th><th class="num">Harga tengah di RAB</th><th>Paling sering untuk produk baku</th></tr></thead><tbody>' +
+    pk.slice(0, bp).map(function (o) {
+      var kb = 'kd:p:' + o.key, buka = !!lainBuka[kb];
+      var bk = Object.keys(o.baku).sort(function (a, b) { return o.baku[b] - o.baku[a]; }).slice(0, 3).map(function (n) { return esc(n) + ' (' + o.baku[n] + ')'; }).join(', ');
+      return '<tr><td><button type="button" class="tautan" data-lain="' + esc(kb) + '" aria-expanded="' + buka + '" title="Lihat RS dan volume yang mengacu ke produk ini">' + panah(buka) + esc(o.nama) + '</button><div class="kecil">' + acuanItem(o.url, 'Buka di e-katalog', o.vendor + ' \u2014 ' + o.nama, '') + '</div></td><td>' + esc(o.vendor) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + ni.format(o.qty) + '</td><td class="num">' + rp(med(o)) + '</td><td>' + (bk || '\u2013') + '</td></tr>' +
+        (buka ? '<tr class="rinci"><td colspan="7" style="background:var(--panel)">' + rincianProduk(o) + '</td></tr>' : '');
     }).join('') + '</tbody></table></div>' + lainTombol('komp:produk', pk.length, 10);
+
   var bv = lainBatas('komp:penyedia', 10);
-  h += '<h3 class="sub-judul">Penyedia kompetitor yang paling sering diacu</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Produk berbeda</th><th class="num">Harga tengah di RAB</th></tr></thead><tbody>' +
-    vk.slice(0, bv).map(function (k) {
-      var o = V[k];
-      return '<tr><td>' + esc(o.nama) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + o.prod.size + '</td><td class="num">' + rp(med(o)) + '</td></tr>';
+  h += '<h3 class="sub-judul">Penyedia kompetitor yang paling sering diacu</h3><p class="bantu">Kode di bawah nama penyedia adalah bagian tautan e-katalog (katalog.inaproc.id/<i>kode</i>), bisa dipakai untuk memilih kompetitor yang dipantau.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Produk berbeda</th><th class="num">Unit</th><th class="num">Total nilai</th><th class="num">Harga tengah di RAB</th></tr></thead><tbody>' +
+    vk.slice(0, bv).map(function (v) {
+      var kb = 'kd:v:' + v.key, buka = !!lainBuka[kb];
+      return '<tr><td><button type="button" class="tautan" data-lain="' + esc(kb) + '" aria-expanded="' + buka + '" title="Lihat produk apa saja dari penyedia ini yang disebut RS, beserta volumenya">' + panah(buka) + esc(v.nama) + '</button><div class="kecil">' + esc(v.key) + '</div></td><td class="num">' + v.hg.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + v.prod.length + '</td><td class="num">' + ni.format(v.qty) + '</td><td class="num">' + rp(v.nilai) + '</td><td class="num">' + rp(med(v)) + '</td></tr>' +
+        (buka ? '<tr class="rinci"><td colspan="7" style="background:var(--panel)">' + rincianPenyedia(v) + '</td></tr>' : '');
     }).join('') + '</tbody></table></div>' + lainTombol('komp:penyedia', vk.length, 10);
   return h;
 }
