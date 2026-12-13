@@ -661,13 +661,13 @@ function bagianTambahKeluarga() {
 function tabelVarian(f) {
   var mx = Math.max(f.bawah.length, 1);
   f.varian.forEach(function (v) { mx = Math.max(mx, v.rows.length); });
-  var bar = function (n, warna) { return '<span class="bar" style="display:block;height:8px;border-radius:4px;background:' + warna + ';width:' + Math.round(100 * n / mx) + '%;min-width:' + (n ? '3px' : '0') + '"></span>'; };
+  var bar = function (n, jenis) { return '<span class="jalur"><span class="batang ' + jenis + (n ? '' : ' kosong') + '" style="width:' + Math.round(100 * n / mx) + '%"></span></span>'; };
   var h = '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Varian (nama internal)</th><th class="num">Harga kami</th><th class="num">Usulan paling cocok</th><th class="num">RS</th><th class="num">Unit</th><th>Sebaran</th><th></th></tr></thead><tbody>';
-  h += '<tr><td>Di bawah varian termurah (anggaran tidak cukup)</td><td class="num">&lt; ' + rpPenuh(Math.round(f.lantai)) + '</td><td class="num">' + f.bawah.length + '</td><td class="num">' + uniq(f.bawah.map(function (r) { return r.rs; })).length + '</td><td class="num">' + ni.format(f.bawah.reduce(function (a, r) { return a + r.qty; }, 0)) + '</td><td>' + bar(f.bawah.length, 'var(--ours)') + '</td><td></td></tr>';
+  h += '<tr class="baris-bawah"><td>Di bawah varian termurah (anggaran tidak cukup)</td><td class="num">&lt; ' + rpPenuh(Math.round(f.lantai)) + '</td><td class="num">' + f.bawah.length + '</td><td class="num">' + uniq(f.bawah.map(function (r) { return r.rs; })).length + '</td><td class="num">' + ni.format(f.bawah.reduce(function (a, r) { return a + r.qty; }, 0)) + '</td><td>' + bar(f.bawah.length, 'bawah') + '</td><td></td></tr>';
   f.varian.forEach(function (v) {
     var aksi = KEL[v.p.nama] ? '<button type="button" class="tautan" data-kel-auto="' + esc(v.p.nama) + '">Kembalikan otomatis</button>'
       : f.members.length > 1 ? '<button type="button" class="tautan" data-kel-keluar="' + esc(v.p.nama) + '">Pisahkan</button>' : '';
-    h += '<tr><td>' + esc(v.p.nama) + '</td><td class="num">' + rpPenuh(v.hk) + '</td><td class="num">' + v.rows.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + ni.format(v.unit) + '</td><td>' + bar(v.rows.length, 'var(--tosca)') + '</td><td>' + aksi + '</td></tr>';
+    h += '<tr><td>' + esc(v.p.nama) + '</td><td class="num">' + rpPenuh(v.hk) + '</td><td class="num">' + v.rows.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + ni.format(v.unit) + '</td><td>' + bar(v.rows.length, 'cocok') + '</td><td>' + aksi + '</td></tr>';
   });
   return h + '</tbody></table></div>';
 }
