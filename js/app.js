@@ -53,11 +53,12 @@ var INT = false, SESI = null, TOKEN = null, META = null, CAKUPAN = null;
 var S = {
   jenis: 'Alat Kesehatan', prov: [], rs: [], ruang: [], produk: [], q: '', gap: false, urut: 'rs',
   edges: CFG.batasHargaAwal.slice(), manual: CFG.batasHargaAwal.slice(), manualSet: false, gmode: 'auto', gcatatan: '', ukur: 'usulan', pajak: 'pajak', tab: 'produk', buka: null, khusus: {}, band: null,
-  st: '', tol: 10, tinggi: 60, minrs: 3, ps: 'indeks', qk: '', bukaKel: null, hal: '', pres: false
+  st: '', tol: 10, tinggi: 60, minrs: 3, ps: 'indeks', qk: '', hal: '', pres: false, jb: '', banding: [], lihatBanding: false
 };
 var SH = { jenis: [], prov: [], rs: [], ruang: [], produk: [] };   // cakupan yang sedang disusun di dialog Bagikan
 var DATA = [], PRODUK = [], PETA = {}, REV = null, ADA_JENIS = [];
 var PROD_BY = {}, KOR = {}, KEL = {};   // produk kami menurut nama; koreksi per usulan; pengelompokan keluarga manual
+var posisiDaftar = 0;
 var tampil = { produk: 60, data: 200, peluang: 60 };
 var TANPA = '(BUKAN PRODUK KAMI)';        // penanda di Peta_Banding: produk baku ini tidak ada padanannya
 var BATAS_BANDING = 2, lainBuka = {};   // perbandingan produk sendiri: tampil 2, sisanya lewat tombol Lainnya
@@ -68,7 +69,7 @@ function dec(s) { var b = s.replace(/-/g, '+').replace(/_/g, '/'); while (b.leng
 function simpanHash() {
   var o = {
     j: S.jenis, p: S.prov, s: S.rs, r: S.ruang, pr: S.produk, q: S.q, g: S.gap ? 1 : 0, u: S.urut, e: S.manual, gm: S.gmode, k: S.ukur, x: S.pajak,
-    t: S.tab, b: S.buka, kh: S.khusus, st: S.st, tl: S.tol, tg: S.tinggi, mr: S.minrs, hl: S.hal, pm: S.pres ? 1 : 0
+    t: S.tab, b: S.buka, kh: S.khusus, st: S.st, tl: S.tol, tg: S.tinggi, mr: S.minrs, hl: S.hal, pm: S.pres ? 1 : 0, jb: S.jb, bd: S.banding, lb: S.lihatBanding ? 1 : 0
   };
   var parts = [];
   if (TOKEN) parts.push('t=' + TOKEN);
@@ -99,6 +100,9 @@ function bacaHash() {
     if (o.t) S.tab = o.t;
     if (o.hl) S.hal = String(o.hl);
     S.pres = !!o.pm;
+    if (S.tab === 'halaman') S.tab = 'peluang';          // tautan lama: tab Halaman produk sudah digabung ke Peluang
+    if (o.jb) S.jb = String(o.jb);
+    S.banding = arr(o.bd).slice(0, 4); S.lihatBanding = !!o.lb;
     if (o.b) S.buka = o.b;
     if (o.kh) S.khusus = o.kh;
     if (o.st) S.st = o.st;
@@ -350,6 +354,8 @@ function ddUbah(host, fn) {
 
 /* ---------------- render: filter ---------------- */
 function renderFilter() {
+  var nAktif = FK.filter(function (k) { return S[k].length; }).length;
+  $('.filter-lipat > summary').textContent = 'Filter' + (nAktif ? ' (' + nAktif + ' aktif)' : '');
   $$('#filter [data-dd]').forEach(ddPerbarui);
   $('#edges').value = S.edges.join(', ');
   $('#edges').classList.toggle('dinamis', S.gmode !== 'manual');
@@ -544,6 +550,27 @@ function targetProduk(r, cb) {   // produk kami yang menjadi padanan satu usulan
   if (k) return k.s === 'BUKAN' ? [] : (PROD_BY[k.p] ? [PROD_BY[k.p]] : []);
   return cb[r.produk] || (cb[r.produk] = cocok(r.produk).daftar);
 }
+// jenis barang (untuk membandingkan produk sejenis); urutan penting: yang lebih khusus lebih dulu
+var JENIS_BARANG = [
+  [/^MEDICINE CUP|THERMAL PAPER|MOUTHPIECE/, 'Aksesori & habis pakai'],
+  [/CENTRAL MONITOR/, 'Central monitor'], [/PATIENT SIMULATOR|NIBP SIMULATOR|SPO2 SIMULATOR/, 'Simulator alat'],
+  [/PATIENT MONITOR/, 'Patient monitor'], [/PULSE OXIMETER|SPO2 MONITOR/, 'Pulse oximeter'],
+  [/SYRINGE PUMP/, 'Syringe pump'], [/INFUSION PUMP/, 'Infusion pump'],
+  [/INCUBATOR TRANSPORT/, 'Inkubator transport'], [/INCUBATOR/, 'Inkubator bayi'], [/PHOTOTHERAPY/, 'Fototerapi'],
+  [/WARMER/, 'Infant warmer'], [/RESUSCITATOR/, 'Infant resuscitator'],
+  [/HOLTER/, 'Holter'], [/ELECTROCARDIO|\bECG\b|\bEKG\b/, 'EKG'], [/ELECTROENCEPHALO|\bEEG\b/, 'EEG'],
+  [/\bUSG\b|ULTRASOUND/, 'USG'], [/DOPPLER/, 'Doppler'], [/FETAL MONITOR/, 'Fetal monitor / CTG'],
+  [/NEBULIZER/, 'Nebulizer'], [/SUCTION/, 'Suction'], [/OXYGEN CONCENTRATOR/, 'Oxygen concentrator'], [/DENTAL UNIT/, 'Dental unit'],
+  [/LAMPU OPERASI/, 'Lampu operasi'], [/LAMPU PERIKSA/, 'Lampu periksa'],
+  [/AIR STERILIZER/, 'Air sterilizer'], [/WATER STERILIZER/, 'Water sterilizer'], [/STERILI[SZ]/, 'Sterilisator'],
+  [/(TIMBANGAN|SCALE).*(BAYI|BABY)/, 'Timbangan bayi'], [/TIMBANGAN|SCALE/, 'Timbangan'],
+  [/THERMOMETER/, 'Termometer'], [/BLOOD PRESSURE|TENSI/, 'Tensimeter'], [/SPIROMETER/, 'Spirometer'], [/FILM VIEWER/, 'Film viewer']
+];
+function jenisBarang(nama) {
+  var x = String(nama).toUpperCase();
+  for (var i = 0; i < JENIS_BARANG.length; i++) if (JENIS_BARANG[i][0].test(x)) return JENIS_BARANG[i][1];
+  return 'Lainnya';
+}
 function peluang(rows) {         // -> daftar keluarga produk kami beserta hitungannya
   var batas = 1 - S.tol / 100, fam = {}, urutan = [], cb = {};
   produkAktif().forEach(function (p) {
@@ -581,6 +608,9 @@ function hitungKel(f, batas) {
   var hg = f.all.map(function (r) { return r.harga; });
   f.med = median(hg); f.p25 = kuantil(hg, 0.25); f.p75 = kuantil(hg, 0.75);
   f.cakupan = f.all.length ? f.ok.length / f.all.length : 0;
+  f.unitOk = f.ok.reduce(function (a, r) { return a + r.qty; }, 0);
+  f.nilai = f.varian.reduce(function (a, v) { return a + v.unit * v.hk; }, 0);       // potensi: unit yang cukup x harga kami
+  f.jb = jenisBarang(f.nama);
   f.kurang = f.all.length && f.med < f.lantai ? f.lantai - f.med : 0;
   f.saran50 = f.all.length ? bulat(f.med) : 0;          // harga tertinggi yang masih menjangkau separuh usulan
   var cum = 0, best = 0; f.saranMaks = 0;
@@ -607,18 +637,25 @@ function renderPeluang(rows) {
   if (S.jenis !== 'Alat Kesehatan') {
     $('#panel').innerHTML = '<div class="kosong-besar"><b>Peluang dihitung untuk alat kesehatan</b>Ganti jenis ke Alat kesehatan.</div>'; return;
   }
-  if (['indeks', 'rs', 'nama'].indexOf(S.ps) < 0) S.ps = 'indeks';
+  if (['indeks', 'rs', 'nilai', 'nama'].indexOf(S.ps) < 0) S.ps = 'indeks';
   var qk = S.qk.trim().toLowerCase();
   var semua = peluang(rows);
   var list = qk ? semua.filter(function (f) { return f.members.some(function (p) { return p.nama.toLowerCase().indexOf(qk) >= 0; }); }) : semua;
+  var jbAda = uniq(semua.map(function (f) { return f.jb; })).sort();
+  if (S.jb && jbAda.indexOf(S.jb) < 0) S.jb = '';
+  if (S.jb) list = list.filter(function (f) { return f.jb === S.jb; });
+  var dipilih = S.banding.map(function (k) { return semua.filter(function (f) { return f.key === k; })[0]; }).filter(Boolean);
+  S.banding = dipilih.map(function (f) { return f.key; });
+  if (dipilih.length < 2) S.lihatBanding = false;
   var hit = { ada: 0, kecil: 0, mahal: 0, tidak: 0 };
   list.forEach(function (x) { hit[x.status]++; });
   var h = '<section class="par-peluang">' +
     '<label>Cari produk kami<input type="text" id="cariKel" list="dlProduk" autocomplete="off" placeholder="mis. fox pro" value="' + esc(S.qk) + '"></label>' +
+    '<label>Jenis barang<select data-par="jb"><option value="">Semua jenis</option>' + jbAda.map(function (j) { return '<option' + (S.jb === j ? ' selected' : '') + '>' + esc(j) + '</option>'; }).join('') + '</select></label>' +
     '<label>Toleransi harga (%)<input type="number" min="0" max="50" step="1" data-par="tol" value="' + S.tol + '"></label>' +
     '<label>Minimal RS untuk "ada pasar"<input type="number" min="1" max="100" step="1" data-par="minrs" value="' + S.minrs + '"></label>' +
     '<label>Usulan yang cukup untuk peluang tinggi (%)<input type="number" min="10" max="100" step="5" data-par="tinggi" value="' + S.tinggi + '"></label>' +
-    '<label>Urutkan<select data-par="ps"><option value="indeks"' + (S.ps === 'indeks' ? ' selected' : '') + '>Peluang tertinggi</option><option value="rs"' + (S.ps === 'rs' ? ' selected' : '') + '>Jumlah RS yang cukup</option><option value="nama"' + (S.ps === 'nama' ? ' selected' : '') + '>Nama A–Z</option></select></label></section>' + daftarProdukOpsi();
+    '<label>Urutkan<select data-par="ps"><option value="indeks"' + (S.ps === 'indeks' ? ' selected' : '') + '>Peluang tertinggi</option><option value="rs"' + (S.ps === 'rs' ? ' selected' : '') + '>Jumlah RS yang cukup</option><option value="nilai"' + (S.ps === 'nilai' ? ' selected' : '') + '>Potensi nilai terbesar</option><option value="nama"' + (S.ps === 'nama' ? ' selected' : '') + '>Nama A–Z</option></select></label></section>' + daftarProdukOpsi();
   h += '<p class="cat-asumsi"><b>Cara membaca.</b> Produk kami dikelompokkan menjadi <b>keluarga</b>: nama dasar sama, bedanya aksesori (+ trolley, + UPS, + probe). Usulan RS dianggap <b>cukup</b> bila harga satuannya ≥ harga varian kami dikurangi toleransi, dan dipasangkan ke varian termahal yang masih cukup. <b>Peluang</b> adalah indeks dari bukti di data RAB (jumlah RS dan persentase usulan yang cukup), <b>bukan probabilitas menang</b>, karena data ini tidak memuat hasil tender. Data tidak memuat waktu, jadi "tren" di sini berarti posisi dan sebaran anggaran terhadap harga kami. Hanya produk aktif yang dicocokkan otomatis; produk lain ikut bila Anda memilihnya sendiri. Pencocokan yang keliru bisa dikoreksi di bagian "Periksa usulan". Filter provinsi, ruangan, RS di sebelah kiri ikut menentukan hasil.</p>';
   h += '<div class="kartu-status">' + ['ada', 'kecil', 'mahal', 'tidak'].map(function (k) {
     return '<button type="button" class="kartu s-' + k + (S.st === k ? ' dipilih' : '') + '" data-st="' + k + '"><b>' + hit[k] + '</b><span>' + STATUS[k] + '</span></button>';
@@ -628,18 +665,21 @@ function renderPeluang(rows) {
   tl.sort(function (a, b) {
     if (S.ps === 'nama') return a.nama.localeCompare(b.nama);
     if (S.ps === 'rs') return b.rsOk.size - a.rsOk.size || b.cakupan - a.cakupan;
+    if (S.ps === 'nilai') return b.nilai - a.nilai;
     return rank[a.indeks] - rank[b.indeks] || b.rsOk.size - a.rsOk.size || b.cakupan - a.cakupan;
   });
+  h += bandingHtml(dipilih);
   if (!tl.length) h += '<div class="kosong-besar"><b>Tidak ada produk pada kelompok ini</b>Pilih kelompok lain, ubah pencarian, atau longgarkan filter.</div>';
   else {
     h += '<div class="kepala-peluang"><span>Keluarga produk kami</span><span class="num">Harga varian</span><span class="num">RS yang cukup</span><span class="num">Usulan yang cukup</span><span class="num">Median anggaran</span><span>Peluang</span><span>Status</span></div>';
+    var jbPilih = dipilih.length ? dipilih[0].jb : '';
     tl.slice(0, tampil.peluang).forEach(function (x) {
-      var buka = S.bukaKel === x.key;
-      h += '<details class="baris-peluang" data-peluang="' + esc(x.key) + '"' + (buka ? ' open' : '') + '><summary>' +
-        '<div class="nama">' + esc(x.nama) + '<small>' + x.members.length + ' varian · stok ' + ni.format(x.stok) + '</small></div>' +
-        '<div class="num">' + (x.hmin === x.hmaks ? rp(x.hmin) : rp(x.hmin) + ' – ' + rp(x.hmaks)) + '</div><div class="num">' + x.rsOk.size + ' / ' + x.rsAll.size + '</div><div class="num">' + x.ok.length + ' / ' + x.all.length + '</div>' +
-        '<div class="num">' + (x.all.length ? rp(x.med) : '–') + '</div><div><span class="pil s-' + PIL_INDEKS[x.indeks] + '" title="' + esc(INDEKS_PANJANG[x.indeks]) + '">' + INDEKS[x.indeks] + '</span></div><div><span class="pil s-' + x.status + '">' + STATUS[x.status] + '</span></div></summary>' +
-        '<div class="detail" data-detail="1">' + (buka ? detailPeluang(x) : '') + '</div></details>';
+      var cek = S.banding.indexOf(x.key) >= 0, mati = !cek && (dipilih.length >= 4 || (jbPilih && x.jb !== jbPilih));
+      h += '<div class="baris-peluang' + (cek ? ' dipilih' : '') + '"><label class="pilih-banding" title="' + esc(mati ? (dipilih.length >= 4 ? 'Maksimal 4 produk.' : 'Hanya bisa membandingkan sesama ' + jbPilih + '.') : 'Pilih untuk dibandingkan') + '"><input type="checkbox" data-banding="' + esc(x.key) + '" aria-label="Bandingkan ' + esc(x.nama) + '"' + (cek ? ' checked' : '') + (mati ? ' disabled' : '') + '></label>' +
+        '<button type="button" class="isi-baris" data-halaman="' + esc(x.key) + '" title="Buka halaman produk">' +
+        '<span class="nama">' + esc(x.nama) + '<small>' + esc(x.jb) + ' · ' + x.members.length + ' varian · stok ' + ni.format(x.stok) + '</small></span>' +
+        '<span class="num">' + (x.hmin === x.hmaks ? rp(x.hmin) : rp(x.hmin) + ' – ' + rp(x.hmaks)) + '</span><span class="num">' + x.rsOk.size + ' / ' + x.rsAll.size + '</span><span class="num">' + x.ok.length + ' / ' + x.all.length + '</span>' +
+        '<span class="num">' + (x.all.length ? rp(x.med) : '–') + '</span><span><span class="pil s-' + PIL_INDEKS[x.indeks] + '" title="' + esc(INDEKS_PANJANG[x.indeks]) + '">' + INDEKS[x.indeks] + '</span></span><span><span class="pil s-' + x.status + '">' + STATUS[x.status] + '</span></span></button></div>';
     });
     if (tl.length > tampil.peluang) h += '<button type="button" class="btn lanjut" id="lanjutPeluang">Tampilkan ' + Math.min(60, tl.length - tampil.peluang) + ' lagi (sisa ' + (tl.length - tampil.peluang) + ')</button>';
   }
@@ -656,6 +696,34 @@ function renderPeluang(rows) {
   }
   h += koreksiTersimpanHtml();
   $('#panel').innerHTML = h;
+}
+function bandingHtml(L) {       // perbandingan 2-4 keluarga produk sejenis
+  if (!L.length) return '<p class="bantu">Centang 2–4 produk sejenis untuk membandingkannya. Klik nama produk untuk membuka halamannya.</p>';
+  var h = '<div class="bar-banding"><span><b>' + L.length + '</b> ' + esc(L[0].jb) + ' dipilih' + (L.length < 2 ? ', pilih satu lagi' : '') + '</span>' +
+    '<button type="button" class="btn btn-utama" data-lihat-banding="1"' + (L.length < 2 ? ' disabled' : '') + '>' + (S.lihatBanding ? 'Tutup perbandingan' : 'Bandingkan') + '</button>' +
+    '<button type="button" class="tautan" data-kosong-banding="1">Kosongkan</button></div>';
+  if (!S.lihatBanding) return h;
+  var diperiksa = function (f) { return f.all.filter(function (r) { var k = KOR[kunciR(r)]; return k && k.s !== 'BUKAN'; }).length; };
+  var persen = function (a, b) { return b ? Math.round(100 * a / b) : 0; };
+  // [judul, teks, nilai untuk menandai yang terbaik (opsional)]
+  var ukuran = [
+    ['Harga kami', function (f) { return f.hmin === f.hmaks ? rp(f.hmin) : rp(f.hmin) + ' – ' + rp(f.hmaks); }],
+    ['Varian / stok', function (f) { return f.members.length + ' / ' + ni.format(f.stok); }],
+    ['Permintaan (RS / usulan)', function (f) { return f.rsAll.size + ' RS / ' + f.all.length; }, function (f) { return f.rsAll.size; }],
+    ['RS yang anggarannya cukup', function (f) { return f.rsOk.size + ' RS'; }, function (f) { return f.rsOk.size; }],
+    ['Kecocokan harga (usulan cukup)', function (f) { return f.all.length ? persen(f.ok.length, f.all.length) + '% (' + f.ok.length + ' dari ' + f.all.length + ')' : '–'; }, function (f) { return f.cakupan; }],
+    ['Median anggaran dibanding harga termurah', function (f) { return f.all.length ? persen(f.med, f.hmin) + '% (' + rp(f.med) + ')' : '–'; }, function (f) { return f.all.length ? f.med / f.hmin : 0; }],
+    ['Unit yang cukup', function (f) { return ni.format(f.unitOk); }, function (f) { return f.unitOk; }],
+    ['Potensi nilai', function (f) { return rp(f.nilai); }, function (f) { return f.nilai; }],
+    ['Usulan sudah diperiksa', function (f) { return diperiksa(f) + ' dari ' + f.all.length; }],
+    ['Peluang', function (f) { return INDEKS_PANJANG[f.indeks]; }]
+  ];
+  h += '<div class="tabel-bungkus"><table class="tabel tabel-banding"><thead><tr><th>Ukuran</th>' + L.map(function (f) { return '<th class="num"><button type="button" class="tautan" data-halaman="' + esc(f.key) + '">' + esc(f.nama) + '</button></th>'; }).join('') + '</tr></thead><tbody>';
+  ukuran.forEach(function (u) {
+    var v = u[2] ? L.map(u[2]) : null, mx = v ? Math.max.apply(null, v) : 0, beda = v && uniq(v).length > 1;
+    h += '<tr><td>' + u[0] + '</td>' + L.map(function (f, i) { return '<td class="num' + (beda && v[i] === mx ? ' terbaik' : '') + '">' + esc(u[1](f)) + '</td>'; }).join('') + '</tr>';
+  });
+  return h + '</tbody></table></div><p class="bantu">Angka berlatar hijau = tertinggi di baris itu. Produk sejenis bisa mencocokkan usulan RS yang sama, jadi potensi nilainya jangan dijumlahkan. Ini peluang dari RAB, bukan data penjualan.</p>';
 }
 function koreksiTersimpanHtml() {
   var ks = Object.keys(KOR);
@@ -699,15 +767,13 @@ function saranHtml(f) {
   h += '<li><b>Sebaiknya berapa:</b> harga sekitar ' + rpPenuh(f.saran50) + ' menjangkau separuh usulan; harga sekitar ' + rpPenuh(f.saranMaks) + ' memberi nilai terbesar (harga × unit yang cukup). Dihitung langsung dari anggaran RS, tanpa toleransi. Bukan jaminan menang.</li></ul>';
   return h;
 }
-function detailPeluang(f, o) {
-  o = o || {};
-  var h = o.halaman ? '' : '<div class="aksi-hal"><button type="button" class="btn" data-halaman="' + esc(f.key) + '">Buka halaman produk</button></div>';
-  h += '<section><h3>Varian dan sebaran anggaran RS</h3>' + tabelVarian(f) + bagianTambahKeluarga() + '</section>';
+function detailPeluang(f) {
+  var h = '<section><h3>Varian dan sebaran anggaran RS</h3>' + tabelVarian(f) + bagianTambahKeluarga() + '</section>';
   if (!f.all.length) {
     return h + '<p class="kosong-info">Tidak ada usulan RS yang cocok dengan keluarga ini pada filter saat ini. Bila Anda yakin ada pasarnya, periksa pemetaan produk baku (tab Per produk) atau longgarkan filter provinsi.</p>';
   }
   h += '<section><h3>Posisi anggaran dan saran harga</h3>' + saranHtml(f) + '</section>';
-  if (o.halaman) h += pembandingHtml(f);
+  h += pembandingHtml(f);
   var by = {}, prov = {}, rsM = {};
   f.all.forEach(function (r) { (by[r.produk] || (by[r.produk] = [])).push(r); });
   f.ok.forEach(function (r) {
@@ -743,10 +809,6 @@ function detailPeluang(f, o) {
     }).join('') + '</tbody></table></div>' + lainTombol(kk, us.length, BATAS_PERIKSA) + '</section>';
   return h;
 }
-function segarkanKel(d) {
-  var nm = d.dataset.peluang, f = peluang(baris()).filter(function (y) { return y.key === nm; })[0];
-  if (f) $('[data-detail]', d).innerHTML = detailPeluang(f);
-}
 function simpanKoreksi(items) {
   banner('');
   items.forEach(function (it) {
@@ -779,6 +841,7 @@ function kpiHalaman(f) {
     k('Usulan yang cukup', f.ok.length + ' / ' + f.all.length, f.all.length ? Math.round(f.cakupan * 100) + '% dari usulan' : 'belum ada usulan') +
     k('Unit usulan yang cukup', ni.format(unit), prov + ' provinsi') +
     k('Median anggaran RS', f.all.length ? rp(f.med) : '–', f.all.length ? Math.round(100 * f.med / f.hmin) + '% dari harga varian termurah' : '') +
+    k('Potensi nilai', rp(f.nilai), 'unit cukup × harga kami') +
     k('Harga produk kami', f.hmin === f.hmaks ? rp(f.hmin) : rp(f.hmin) + ' – ' + rp(f.hmaks), f.members.length + ' varian') + '</div>';
 }
 function pembandingHtml(f) {   // pembanding: penyedia / produk acuan e-katalog yang dipakai RS sebagai dasar harga
@@ -791,48 +854,42 @@ function pembandingHtml(f) {   // pembanding: penyedia / produk acuan e-katalog 
     if (!o.url && L.length && /^https?:\/\//i.test(L[0])) o.url = L[0];
   });
   var ks = Object.keys(by).sort(function (a, b) { return by[b].hg.length - by[a].hg.length; });
-  if (!ks.length) return '';
-  var kk = 'kel:' + f.key + ':penyedia', lb = lainBatas(kk, BATAS_LIST);
-  return '<section><h3>Pembanding di RAB: penyedia acuan yang dipakai RS</h3><table class="banding"><thead><tr><th>Penyedia / produk acuan</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah usulan</th></tr></thead><tbody>' +
+  if (!ks.length) return '<section><h3>Harga kami dibanding acuan di RAB</h3><p class="kosong-info">Tidak ada usulan yang mencantumkan penyedia acuan.</p></section>';
+  var tanpa = f.all.length - ks.reduce(function (a, k) { return a + by[k].hg.length; }, 0);
+  var kk = 'kel:' + f.key + ':penyedia', lb = lainBatas(kk, 10);
+  return '<section><h3>Harga kami dibanding acuan di RAB</h3><table class="banding"><thead><tr><th>Penyedia / produk acuan</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah di RAB</th><th class="num">Harga kami</th><th>Selisih</th></tr></thead><tbody>' +
     ks.slice(0, lb).map(function (k) {
-      var o = by[k];
-      return '<tr><td>' + (o.url ? '<a class="pv" target="_blank" rel="noopener" href="' + esc(o.url) + '">' + esc(o.nama) + '</a>' : esc(o.nama)) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(median(o.hg)) + '</td></tr>';
-    }).join('') + '</tbody></table>' + lainTombol(kk, ks.length, BATAS_LIST) + '</section>';
+      var o = by[k], m = median(o.hg.filter(function (x) { return x > 0; })), d = m ? Math.round((f.hmin - m) / m * 100) : 0;
+      var teks = !m ? '–' : d < 0 ? 'kami lebih murah ' + (-d) + '%' : d > 0 ? 'kami lebih mahal ' + d + '%' : 'setara';
+      return '<tr><td>' + (o.url ? '<a class="pv" target="_blank" rel="noopener" href="' + esc(o.url) + '">' + esc(o.nama) + '</a>' : esc(o.nama)) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(m) + '</td><td class="num">' + rp(f.hmin) + '</td><td class="' + (d > 0 ? 'mahal' : d < 0 ? 'murah' : '') + '">' + teks + '</td></tr>';
+    }).join('') + '</tbody></table>' + lainTombol(kk, ks.length, 10) +
+    '<p class="bantu">Harga tengah di RAB adalah anggaran RS yang mengacu ke penyedia itu, bukan daftar harga resmi mereka. Harga kami = varian termurah' + (S.pajak === 'pajak' ? ', termasuk pajak' : ', sebelum pajak') + '.' + (tanpa ? ' ' + tanpa + ' usulan tidak mencantumkan penyedia.' : '') + '</p></section>';
 }
 function renderHalaman(rows) {
-  if (S.jenis !== 'Alat Kesehatan') {
-    $('#panel').innerHTML = '<div class="kosong-besar"><b>Halaman produk tersedia untuk alat kesehatan</b>Ganti jenis ke Alat kesehatan.</div>'; return;
-  }
-  var semua = peluang(rows), f = semua.filter(function (x) { return x.key === S.hal; })[0];
+  var f = peluang(rows).filter(function (x) { return x.key === S.hal; })[0];
   var h = '<div class="hal-keluar"><button type="button" class="btn" data-pres="1">Keluar dari mode presentasi</button></div>' +
-    '<section class="hal-bar aksi-internal"><label>Pilih produk kami<input type="text" id="pilihHal" list="dlProduk" autocomplete="off" placeholder="Ketik nama produk, mis. fox pro" value="' + esc(f ? f.nama : '') + '"></label>' +
-    '<button type="button" class="btn" data-tab="peluang">Daftar peluang</button>' +
+    '<section class="hal-bar aksi-internal"><button type="button" class="btn" data-kembali="1">← Kembali ke daftar</button><label>Pindah ke produk lain<input type="text" id="pilihHal" list="dlProduk" autocomplete="off" placeholder="Ketik nama produk, mis. fox pro" value="' + esc(f ? f.nama : '') + '"></label>' +
     (f ? '<button type="button" class="btn" data-pres="1">Mode presentasi</button><button type="button" class="btn" data-cetak="1">Cetak / simpan PDF</button>' : '') + '</section>' + daftarProdukOpsi();
-  if (!f) {
-    var rank = { tinggi: 0, sedang: 1, rendah: 2, tidak: 3 };
-    var cepat = semua.filter(function (x) { return x.all.length; }).sort(function (a, b) { return rank[a.indeks] - rank[b.indeks] || b.rsOk.size - a.rsOk.size; }).slice(0, 8);
-    h += '<div class="kosong-besar"><b>' + (S.hal ? 'Produk tidak ditemukan pada filter ini' : 'Pilih produk kami') + '</b>Ketik nama produk di kotak atas, atau pilih salah satu di bawah.</div>';
-    if (cepat.length) h += '<div class="pilih-cepat">' + cepat.map(function (x) { return '<button type="button" class="btn" data-halaman="' + esc(x.key) + '">' + esc(x.nama) + '</button>'; }).join('') + '</div>';
-    $('#panel').innerHTML = h; return;
-  }
+  if (!f) { $('#panel').innerHTML = h + '<div class="kosong-besar"><b>Produk tidak ditemukan pada filter ini</b>Longgarkan filter atau kembali ke daftar.</div>'; return; }
   h += '<header class="hal-kepala"><div><h2>' + esc(f.nama) + '</h2><p>' + f.members.length + ' varian · stok ' + ni.format(f.stok) + '</p></div>' +
     '<div class="hal-pil"><span class="pil s-' + PIL_INDEKS[f.indeks] + '">' + INDEKS_PANJANG[f.indeks] + '</span> <span class="pil s-' + f.status + '">' + STATUS[f.status] + '</span></div></header>';
   h += kpiHalaman(f);
   h += '<p class="hal-sumber">Sumber: usulan RAB rumah sakit pada filter terpilih, toleransi harga ' + S.tol + '%. Peluang adalah indeks dari bukti di RAB, bukan probabilitas menang: RAB belum tentu menjadi pembelian.</p>';
-  h += detailPeluang(f, { halaman: true });
+  h += detailPeluang(f);
   $('#panel').innerHTML = h;
 }
 
 /* ---------------- render utama ---------------- */
 function render() {
-  if ((S.tab === 'peluang' || S.tab === 'halaman') && !INT) S.tab = 'produk';
+  if (S.tab === 'peluang' && !INT) S.tab = 'produk';
+  var diHalaman = S.tab === 'peluang' && !!S.hal && S.jenis === 'Alat Kesehatan';
   var rows = baris();
   hitungEdges(rows);
   renderFilter();
   renderRingkas(rows);
   if (S.tab === 'produk') renderProduk(rows); else if (S.tab === 'ruangan') renderRuangan(rows);
-  else if (S.tab === 'peluang') renderPeluang(rows); else if (S.tab === 'halaman') renderHalaman(rows); else renderData(rows);
-  document.body.classList.toggle('presentasi', S.tab === 'halaman' && !!S.pres);
+  else if (diHalaman) renderHalaman(rows); else if (S.tab === 'peluang') renderPeluang(rows); else renderData(rows);
+  document.body.classList.toggle('presentasi', diHalaman && !!S.pres);
   simpanHash();
 }
 
@@ -1058,12 +1115,18 @@ function pasangEvent() {
     else if (t.id === 'urut') { S.urut = t.value; render(); }
     else if (t.id === 'edges') { var ed = parseEdges(t.value); if (ed) { S.manual = ed; S.manualSet = true; S.gmode = 'manual'; S.band = null; } render(); }
     else if (t.matches('[data-khusus]')) { var ek = parseEdges(t.value); if (ek) S.khusus[t.dataset.khusus] = ek; else delete S.khusus[t.dataset.khusus]; render(); }
+    else if (t.matches('[data-banding]')) {
+      var kb = t.dataset.banding, ib = S.banding.indexOf(kb);
+      if (t.checked && ib < 0) S.banding.push(kb); if (!t.checked && ib >= 0) S.banding.splice(ib, 1);
+      render();
+    }
     else if (t.matches('[data-par]')) {
       var p = t.dataset.par;
       if (p === 'tol') S.tol = angka(t.value, 0, 50, 10);
       else if (p === 'tinggi') S.tinggi = angka(t.value, 10, 100, 60);
       else if (p === 'minrs') S.minrs = angka(t.value, 1, 100, 3);
       else if (p === 'ps') S.ps = t.value;
+      else if (p === 'jb') { S.jb = t.value; tampil.peluang = 60; }
       render();
     }
     else if (t.matches('[data-bgjenis]')) {
@@ -1091,9 +1154,13 @@ function pasangEvent() {
     var host = t.closest('[data-dd]');
     if (host && t.matches('[data-ddkosong]')) ddUbah(host, function (arr) { arr.length = 0; });
     else if (host && t.matches('[data-ddsemua]')) ddUbah(host, function (arr) { (host._vis || []).forEach(function (v) { if (arr.indexOf(v) < 0) arr.push(v); }); });
-    else if (t.id === 'btnReset') { S.prov = []; S.rs = []; S.ruang = []; S.produk = []; S.q = ''; S.gap = false; S.band = null; S.st = ''; S.manual = CFG.batasHargaAwal.slice(); S.manualSet = false; S.gmode = 'auto'; S.khusus = {}; $$('[data-ddcari]').forEach(function (i) { i.value = ''; }); render(); }
+    else if (t.id === 'btnHasil') { $('.filter-lipat').open = false; $('#isi').scrollIntoView(); }
+    else if (t.id === 'btnReset') { S.prov = []; S.rs = []; S.ruang = []; S.produk = []; S.q = ''; S.gap = false; S.band = null; S.st = ''; S.jb = ''; S.banding = []; S.manual = CFG.batasHargaAwal.slice(); S.manualSet = false; S.gmode = 'auto'; S.khusus = {}; $$('[data-ddcari]').forEach(function (i) { i.value = ''; }); render(); }
     else if (t.dataset.edges) { S.manual = parseEdges(t.dataset.edges); S.manualSet = true; S.gmode = 'manual'; S.band = null; render(); }
-    else if (t.dataset.tab) { S.tab = t.dataset.tab; S.band = null; render(); }
+    else if (t.dataset.tab) { S.tab = t.dataset.tab; S.hal = ''; S.pres = false; S.band = null; render(); }
+    else if (t.dataset.kembali !== undefined) { S.hal = ''; S.pres = false; render(); window.scrollTo(0, posisiDaftar); }
+    else if (t.dataset.lihatBanding !== undefined) { S.lihatBanding = !S.lihatBanding; render(); }
+    else if (t.dataset.kosongBanding !== undefined) { S.banding = []; render(); }
     else if (t.dataset.band !== undefined) { var b = Number(t.dataset.band); S.band = S.band === b ? null : b; render(); }
     else if (t.dataset.st) { S.st = S.st === t.dataset.st ? '' : t.dataset.st; tampil.peluang = 60; render(); }
     else if (t.dataset.lepas) { var n = t.closest('[data-produk]').dataset.produk; var sisa = cocok(n).daftar.map(function (p) { return p.nama; }).filter(function (x) { return x !== t.dataset.lepas; }); simpanPeta(n, sisa.length ? sisa : [TANPA]); }
@@ -1105,7 +1172,7 @@ function pasangEvent() {
       var agL = agregat(baris()).filter(function (x) { return x.nama === nmL; })[0];
       if (dL && agL) $('[data-detail]', dL).innerHTML = detail(agL, punyaKatalog());
     }
-    else if (t.dataset.halaman !== undefined) { S.tab = 'halaman'; S.hal = t.dataset.halaman; render(); window.scrollTo(0, 0); }
+    else if (t.dataset.halaman !== undefined) { if (!S.hal) posisiDaftar = window.scrollY; S.tab = 'peluang'; S.hal = t.dataset.halaman; render(); window.scrollTo(0, 0); }
     else if (t.dataset.pres !== undefined) { S.pres = !S.pres; render(); window.scrollTo(0, 0); }
     else if (t.dataset.cetak !== undefined) window.print();
     else if (t.dataset.koreksi) {
@@ -1130,16 +1197,15 @@ function pasangEvent() {
       simpanPeta(baku, [pP.nama]);
     }
     else if (t.dataset.kelTambah !== undefined) {
-      var dKt = t.closest('details.baris-peluang'), inKt = $('[data-kel-in]', dKt || $('#panel')), pKt = PROD_BY[((inKt && inKt.value) || '').trim()];
+      var inKt = $('#panel [data-kel-in]'), pKt = PROD_BY[((inKt && inKt.value) || '').trim()];
       if (!pKt) { banner('Ketik nama produk kami lalu pilih dari petunjuk yang muncul, baru klik Tambah.'); return; }
-      simpanKeluarga([{ produk: pKt.nama, keluarga: dKt ? dKt.dataset.peluang : S.hal }]);
+      simpanKeluarga([{ produk: pKt.nama, keluarga: S.hal }]);
     }
     else if (t.dataset.kelKeluar !== undefined) simpanKeluarga([{ produk: t.dataset.kelKeluar, keluarga: 'PISAH: ' + t.dataset.kelKeluar.toUpperCase() }]);
     else if (t.dataset.kelAuto !== undefined) simpanKeluarga([{ produk: t.dataset.kelAuto, keluarga: '' }]);
     else if (t.dataset.lain !== undefined) {
       lainBuka[t.dataset.lain] = !lainBuka[t.dataset.lain];
-      var dLn = t.closest('details.baris-peluang');
-      if (dLn) segarkanKel(dLn); else render();
+      render();
     }
     else if (t.dataset.hapusKhusus) { delete S.khusus[t.dataset.hapusKhusus]; render(); }
     else if (t.id === 'lanjutProduk') { tampil.produk += 60; render(); }
@@ -1186,9 +1252,6 @@ function pasangEvent() {
         if (a) $('[data-detail]', d).innerHTML = detail(a, punyaKatalog());
         simpanHash();
       } else if (S.buka === nama) { S.buka = null; simpanHash(); }
-    } else if (d.matches('details.baris-peluang')) {
-      if (d.open) { S.bukaKel = d.dataset.peluang; segarkanKel(d); }
-      else if (S.bukaKel === d.dataset.peluang) S.bukaKel = null;
     }
   }, true);
   $('#formMasuk').addEventListener('submit', function (e) {
@@ -1257,7 +1320,6 @@ var H_SEL = [
   ['.pil.s-mahal', 'Anggaran RS di bawah harga kami, di luar toleransi harga.'],
   ['.pil.s-tidak', 'Tidak ada usulan RS yang cocok dengan produk ini.'],
   ['.baris-produk > summary', 'Klik untuk membuka rincian produk ini.'],
-  ['.baris-peluang > summary', 'Klik untuk membuka rincian peluang produk ini.'],
   ['.ruang > summary', 'Klik untuk membuka daftar produk di ruangan ini.'],
   ['.lencana', 'Jumlah produk kami yang cocok dengan produk baku ini.'],
   ['.tag', 'Keterangan tambahan.'],
@@ -1283,7 +1345,6 @@ var H_SEL = [
   ['[data-kel-keluar]', 'Pisahkan varian ini menjadi keluarga sendiri.'],
   ['[data-kel-auto]', 'Kembali ke pengelompokan otomatis untuk produk ini.'],
   ['[data-lain]', 'Tampilkan atau sembunyikan sisanya.'],
-  ['[data-halaman]', 'Buka halaman khusus produk ini (bisa dipakai untuk presentasi).'],
   ['[data-pres]', 'Tampilkan halaman tanpa panel filter dan tombol kerja, cocok untuk presentasi.'],
   ['[data-cetak]', 'Cetak halaman ini atau simpan sebagai PDF lewat dialog cetak browser.'],
   ['#pilihHal', 'Ketik nama produk kami lalu pilih dari petunjuk untuk berpindah halaman.'],
@@ -1327,7 +1388,16 @@ function tandai(el, t) {
   var lb = el.type === 'checkbox' || el.type === 'radio' ? el.closest('label') : null;
   if (lb && !lb.getAttribute('title')) lb.setAttribute('title', t);
 }
+function labelTabel() {        // di HP tiap baris tabel tampil sebagai kartu; judul kolom ditempel ke tiap sel
+  $$('table.tabel:not(.tabel-banding), table.banding').forEach(function (t) {
+    var judul = $$('thead th', t).map(function (th) { return th.textContent.trim(); });
+    $$('tbody tr', t).forEach(function (tr) {
+      $$('td', tr).forEach(function (td, i) { td.setAttribute('data-label', judul[i] || ''); });
+    });
+  });
+}
 function pasangHint() {
+  labelTabel();
   Object.keys(H_ID).forEach(function (k) { tandai(document.getElementById(k), H_ID[k]); });
   H_SEL.forEach(function (h) { $$(h[0]).forEach(function (el) { tandai(el, h[1]); if (h[2]) { var lb = el.closest('label'); if (lb) tandai(lb, h[1]); } }); });
   $$('th, .kepala-produk span, .kepala-peluang span').forEach(function (el) {
@@ -1375,7 +1445,7 @@ function muatInternal() {
     tampilkan();
     api('koreksi_baca', { sesi: SESI }).then(function (k) {
       KOR = k.koreksi || {}; KEL = k.keluarga || {};
-      if (S.tab === 'peluang' || S.tab === 'halaman') render();
+      if (S.tab === 'peluang') render();
     }).catch(function () { /* Apps Script koreksi belum dipasang: fitur koreksi tetap jalan di sesi ini, tanpa penyimpanan */ });
   }).catch(galatApi);
 }
@@ -1387,11 +1457,13 @@ function muatBagikan() {
     pasangData(j);
     $('#sumber').textContent = (META.label ? META.label + '. ' : '') + ni.format(DATA.length) + ' usulan. Berlaku sampai ' + tgl(META.berlaku) + '.';
     tampilkan();
-    banner('Data dibatasi sesuai tautan ini. ' + ringkasCakupan(CAKUPAN));
+    var batas = FK.filter(function (k) { return CAKUPAN[k] && CAKUPAN[k].length; }).map(function (k) { return DDJ[k] + ': ' + banyak(CAKUPAN[k], 2); });
+    if (batas.length) banner('Data dibatasi untuk ' + batas.join(' · '));
   }).catch(function (e) { document.body.classList.add('menunggu'); $('#sumber').textContent = ''; banner(e.message); });
 }
 function mulai() {
   bacaHash();
+  if (window.matchMedia('(max-width: 700px)').matches) $('.filter-lipat').open = false;
   pasangEvent();
   pasangHint();
   var tunda = null;
