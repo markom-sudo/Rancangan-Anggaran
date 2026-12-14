@@ -1383,8 +1383,14 @@ function pvTutup() {
   if (p) { p.hidden = true; $('#pvFrame').src = 'about:blank'; }
   document.body.classList.remove('pv-buka');
 }
+function hostAcuanAman(u) {                     // hanya situs e-katalog yang boleh memegang referensi ke halaman ini
+  try { return /(^|\.)inaproc\.id$/i.test(new URL(u).hostname); } catch (e) { return false; }
+}
 function pvJendela(url) {                       // jendela terpisah di sisi kanan layar; satu jendela dipakai ulang untuk semua tautan
   banner('');
+  // Tautan di RAB diisi oleh RS, bukan oleh kita. Untuk situs selain e-katalog, buka tanpa opener supaya halaman
+  // tujuan tidak bisa mengarahkan halaman ini (yang memuat sesi/token) ke situs tiruan.
+  if (!hostAcuanAman(url)) { window.open(url, '_blank', 'noopener,noreferrer'); return; }
   var ada = false;
   try { ada = !!(PV_POP && !PV_POP.closed); } catch (e) { ada = false; }
   if (ada) {
