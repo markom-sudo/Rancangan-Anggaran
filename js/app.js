@@ -1583,6 +1583,85 @@ function labelTabel() {        // di HP tiap baris tabel tampil sebagai kartu; j
     });
   });
 }
+/* hint untuk seluruh isi tab Peluang (daftar, perbandingan, halaman produk) */
+var H_PEL = {
+  th: {
+    'Ukuran': 'Ukuran yang dibandingkan antarproduk.', 'Produk kompetitor': 'Produk kompetitor yang dijadikan acuan harga oleh RS (dari kolom Link di RAB).',
+    'Penyedia': 'Penyedia / merek kompetitor yang tertulis di RAB atau tautan e-katalog.', 'Harga tengah di RAB': 'Nilai tengah anggaran RS yang mengacu ke produk atau penyedia ini. Bukan harga resmi mereka.',
+    'Paling sering untuk produk baku': 'Produk baku yang paling sering diacu dengan produk kompetitor ini.', 'Produk berbeda': 'Jumlah produk baku berbeda yang diacu ke penyedia ini.',
+    'Varian (nama internal)': 'Nama internal varian produk kami dalam keluarga ini.', 'Usulan paling cocok': 'Jumlah usulan yang paling pas dengan varian ini (varian termahal yang anggarannya masih cukup).',
+    'Sebaran': 'Porsi usulan menurut golongan harga untuk varian ini.', 'Penyedia / produk acuan': 'Penyedia atau produk acuan di RAB yang dibandingkan dengan harga kami.',
+    'Selisih': 'Harga kami dibanding harga tengah acuan di RAB: negatif berarti kami lebih murah.', 'Unit usulan yang cukup': 'Jumlah unit pada usulan yang anggarannya cukup untuk produk kami.',
+    'RS dan nama usulan': 'Rumah sakit pengusul dan nama usulan seperti di RAB (setelah dibakukan).', 'Produk acuan (e-katalog)': 'Produk acuan e-katalog yang tertulis pada usulan ini.',
+    'Koreksi': 'Periksa usulan ini: tandai benar, pindahkan ke produk lain, atau keluarkan dari hitungan.', 'Pantauan': 'Apakah penyedia ini sudah ada di daftar kompetitor yang dipantau.'
+  },
+  label: {
+    'Cari produk kami': 'Ketik nama produk kami untuk menyaring daftar.', 'Jenis barang': 'Tampilkan satu jenis barang saja, mis. Patient monitor atau Syringe pump.',
+    'Toleransi harga': 'Usulan RS dianggap terjangkau bila harganya minimal harga kami dikurangi persen ini.', 'Minimal RS': 'Jumlah RS terjangkau minimal agar produk dianggap punya pasar.',
+    'Usulan yang cukup untuk peluang tinggi': 'Persentase usulan yang anggarannya cukup agar peluang dinilai Tinggi (selain syarat jumlah RS).',
+    'Urutkan': 'Urutan daftar produk kami.', 'Pindah ke produk lain': 'Ketik nama produk kami lalu pilih dari petunjuk untuk berpindah halaman.'
+  },
+  ukuran: {
+    'Harga kami': 'Harga varian kami (termurah sampai termahal) pada keluarga ini.', 'Varian / stok': 'Jumlah varian dalam keluarga dan total stok.',
+    'Permintaan (RS / usulan)': 'Jumlah RS dan jumlah usulan yang cocok dengan produk ini. Makin banyak, makin besar permintaan.',
+    'RS yang anggarannya cukup': 'RS yang anggarannya cukup untuk salah satu varian kami (dengan toleransi).',
+    'Kecocokan harga (usulan cukup)': 'Persentase usulan yang anggarannya cukup untuk harga kami.',
+    'Median anggaran dibanding harga termurah': 'Nilai tengah anggaran RS dibanding harga varian termurah kami. Di atas 100% berarti anggaran umumnya cukup.',
+    'Unit yang cukup': 'Total unit pada usulan yang anggarannya cukup.', 'Potensi nilai': 'Unit yang cukup × harga kami. Perkiraan nilai peluang, bukan jaminan penjualan.',
+    'Usulan sudah diperiksa': 'Usulan yang sudah Anda tandai benar atau dipindahkan. Makin banyak, makin bisa dipercaya angkanya.',
+    'Peluang': 'Indeks dari bukti di data RAB, bukan probabilitas menang.'
+  },
+  kpi: {
+    'RS yang anggarannya cukup': 'RS yang anggarannya cukup untuk salah satu varian kami / seluruh RS yang mengusulkan.', 'Usulan yang cukup': 'Usulan yang anggarannya cukup / seluruh usulan yang cocok.',
+    'Unit usulan yang cukup': 'Total unit pada usulan yang anggarannya cukup.', 'Median anggaran RS': 'Nilai tengah harga satuan yang dianggarkan RS.',
+    'Potensi nilai': 'Unit yang cukup × harga kami. Perkiraan, bukan jaminan penjualan.', 'Harga produk kami': 'Harga varian termurah kami (sesuai pilihan pajak di filter).'
+  },
+  judul: [
+    ['Produk kompetitor yang paling sering', 'Produk kompetitor yang paling sering dijadikan acuan harga oleh RS pada filter ini.'],
+    ['Penyedia kompetitor yang paling sering', 'Penyedia kompetitor yang paling sering dijadikan acuan oleh RS.'],
+    ['Permintaan yang belum ada produk kami', 'Produk baku yang diusulkan RS tetapi belum cocok dengan produk kami. Pasangkan bila sebenarnya ada.'],
+    ['Varian dan sebaran', 'Varian produk kami dalam keluarga ini dan sebaran anggaran RS terhadap harganya.'],
+    ['Posisi anggaran', 'Letak anggaran RS terhadap harga kami, beserta saran harga.'],
+    ['Harga kami dibanding', 'Harga kami dibanding harga tengah anggaran RS yang mengacu ke penyedia lain.'],
+    ['Produk baku yang cocok', 'Produk baku di RAB yang dicocokkan ke keluarga ini.'], ['Provinsi dengan potensi', 'Provinsi dengan unit usulan yang cukup terbanyak.'],
+    ['RS dengan usulan yang cukup', 'RS yang anggarannya cukup untuk produk kami, dengan tautan ke RAB asalnya.'], ['Periksa usulan', 'Periksa apakah tiap usulan memang cocok dengan produk ini, lalu koreksi bila keliru.']
+  ],
+  li: [
+    ['Sebaran anggaran RS', 'Sebaran harga satuan yang dianggarkan RS: kuartil bawah, median, dan kuartil atas.'], ['Posisi:', 'Letak median anggaran terhadap harga varian termurah kami.'],
+    ['Sebaiknya berapa', 'Saran harga dari hitungan data RAB tanpa toleransi. Bukan jaminan menang.']
+  ]
+};
+function hintPeluang() {
+  var p = $('#panel'); if (!p || S.tab !== 'peluang') return;
+  var teks = function (e) { return e.textContent.replace(/\s+/g, ' ').trim(); };
+  var awalan = function (t, daftar) { for (var i = 0; i < daftar.length; i++) if (t.indexOf(daftar[i][0]) === 0) return daftar[i][1]; return ''; };
+  $$('th', p).forEach(function (e) { tandai(e, H_PEL.th[teks(e)]); });
+  $$('label', p).forEach(function (e) {
+    var t = teks(e), k = Object.keys(H_PEL.label).filter(function (x) { return t.indexOf(x) === 0; })[0];
+    if (!k) return; tandai(e, H_PEL.label[k]); $$('input:not([type=checkbox]), select', e).forEach(function (c) { tandai(c, H_PEL.label[k]); });
+  });
+  $$('.tabel-banding tbody tr', p).forEach(function (tr) {
+    var c = tr.children, h = H_PEL.ukuran[teks(c[0])];
+    for (var i = 0; i < c.length; i++) tandai(c[i], i === 0 ? h : (c[i].classList.contains('terbaik') ? 'Tertinggi di baris ini. ' : '') + (h || ''));
+  });
+  $$('.kpi-h', p).forEach(function (e) { var sp = e.querySelector('span'); if (sp) tandai(e, H_PEL.kpi[teks(sp)]); });
+  $$('h2, h3', p).forEach(function (e) { tandai(e, e.tagName === 'H2' ? 'Nama keluarga produk kami yang sedang dibuka.' : awalan(teks(e), H_PEL.judul)); });
+  $$('li', p).forEach(function (e) { tandai(e, awalan(teks(e), H_PEL.li)); });
+  tandai($('#panel .bar-banding > span'), 'Jumlah produk yang dipilih untuk dibandingkan (2–4, sejenis).');
+  $$('[data-lihat-banding]', p).forEach(function (e) { tandai(e, 'Tampilkan atau tutup tabel perbandingan produk yang dicentang.'); });
+  $$('[data-kosong-banding]', p).forEach(function (e) { tandai(e, 'Hapus semua centang perbandingan.'); });
+  $$('.tabel-banding th [data-halaman]', p).forEach(function (e) { tandai(e, 'Buka halaman produk ini.'); });
+  $$('[data-kembali]', p).forEach(function (e) { tandai(e, 'Kembali ke daftar peluang, posisi gulir tetap.'); });
+  $$('[data-pasang-in]', p).forEach(function (e) { tandai(e, 'Ketik nama produk kami yang sebenarnya cocok dengan permintaan ini, lalu pilih dari petunjuk.'); });
+  $$('[data-pasang]', p).forEach(function (e) { tandai(e, 'Pasangkan permintaan ini ke produk kami yang dipilih. Tersimpan di sheet Peta_Banding.'); });
+  $$('[data-kel-in]', p).forEach(function (e) { tandai(e, 'Ketik nama produk kami untuk ditambahkan ke keluarga ini.'); });
+  $$('[data-koreksi-in]', p).forEach(function (e) { tandai(e, 'Ketik produk kami yang benar untuk usulan ini, lalu klik Pindahkan.'); });
+  $$('.jalur', p).forEach(function (e) { tandai(e, 'Batang hijau: porsi usulan pada varian ini. Batang kuning: usulan di bawah varian termurah.'); });
+  $$('.hal-kepala .hal-pil', p).forEach(function (e) { tandai(e, 'Penilaian peluang dan ukuran pasar untuk produk ini.'); });
+  $$('td', p).forEach(function (e) { var l = e.getAttribute('data-label'); if (l) tandai(e, H_TEKS[l] || H_PEL.th[l] || l); });   // sisa sel tabel: pakai arti kolomnya
+  $$('.kepala-peluang span', p).forEach(function (e) { tandai(e, H_TEKS[teks(e)] || H_PEL.th[teks(e)]); });
+  $$('.baris-peluang .nama small', p).forEach(function (e) { tandai(e, 'Jenis barang, jumlah varian, dan total stok keluarga produk ini.'); });
+}
 function pasangHint() {
   labelTabel();
   Object.keys(H_ID).forEach(function (k) { tandai(document.getElementById(k), H_ID[k]); });
@@ -1596,6 +1675,7 @@ function pasangHint() {
   $$('.statistik div').forEach(function (el) { tandai(el, 'Ringkasan produk ini pada filter yang aktif.'); });
   $$('[data-dd]').forEach(function (h) { var k = (h.dataset.dd || '').split('.')[1]; tandai($('summary', h), 'Pilih ' + (DDJ[k] || '').toLowerCase() + '. Tidak ada yang dicentang berarti semua.'); });
   $$('button.k[aria-label]').forEach(function (el) { tandai(el, el.getAttribute('aria-label')); });
+  hintPeluang();
 }
 
 /* ---------------- mulai ---------------- */
