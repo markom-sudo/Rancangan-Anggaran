@@ -648,6 +648,18 @@ function daftarProdukOpsi() {   // dlProduk: untuk mencari; dlSemua: untuk memas
   function opsi(p) { return '<option value="' + esc(p.nama) + '">' + esc(labelStatus(p)) + '</option>'; }
   return '<datalist id="dlProduk">' + produkAktif().map(opsi).join('') + '</datalist><datalist id="dlSemua">' + produkBerharga().map(opsi).join('') + '</datalist>';
 }
+var KOMP = {}, KOMP_ADA = false;                           // dikirim spy ke Sheet kompetitor (tab KOMPETITOR), dibaca lewat API
+var UN_KITA = CFG.usernameKita || 'pt-sinko-prima-alloy-kzwt';
+function pantauHtml(key) {
+  if (key === UN_KITA) return '<span class="pil s-ada">produk kami</span>';
+  var k = KOMP[key];
+  if (!k) return '<span class="pil s-tidak" title="Penyedia ini belum ada di daftar kompetitor spy">belum dipantau</span>';
+  var p = [k.diawasi ? '<span class="pil s-ada">diawasi</span>' : '<span class="pil s-tidak">tidak diawasi</span>'];
+  if (k.baru30) p.push('<span class="pil s-kecil" title="Produk baru dalam 30 hari terakhir">' + k.baru30 + ' produk baru</span>');
+  if (k.ubah30) p.push('<span class="pil s-mahal" title="Perubahan harga dalam 30 hari terakhir">' + k.ubah30 + ' harga berubah</span>');
+  if (k.kelas) p.push('<span class="kecil">' + esc(k.kelas) + (k.dasar ? ' · ' + esc(k.dasar) : '') + '</span>');
+  return p.join(' ');
+}
 function kompetitorHtml(rows) {   // produk & penyedia kompetitor yang paling sering dijadikan acuan harga oleh RS (kolom Link dan Penyedia di RAB); baris bisa dibuka untuk rincian
   var P = {}, V = {}, nBaris = 0, nTanpa = 0;
   function kunciUrl(u) { return String(u).replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase(); }
@@ -708,11 +720,18 @@ function kompetitorHtml(rows) {   // produk & penyedia kompetitor yang paling se
     }).join('') + '</tbody></table></div>' + lainTombol('komp:produk', pk.length, 10);
 
   var bv = lainBatas('komp:penyedia', 10);
-  h += '<h3 class="sub-judul">Penyedia kompetitor yang paling sering diacu</h3><p class="bantu">Kode di bawah nama penyedia adalah bagian tautan e-katalog (katalog.inaproc.id/<i>kode</i>), bisa dipakai untuk memilih kompetitor yang dipantau.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Produk berbeda</th><th class="num">Unit</th><th class="num">Total nilai</th><th class="num">Harga tengah di RAB</th></tr></thead><tbody>' +
+  var infoButa = '';
+  if (KOMP_ADA) {
+    var teratas = vk.filter(function (v) { return v.key !== UN_KITA; }).slice(0, 25);
+    var buta = teratas.filter(function (v) { return !KOMP[v.key]; });
+    infoButa = '<p class="bantu"><b>' + buta.length + ' dari ' + teratas.length + ' penyedia teratas belum ada di daftar kompetitor spy</b>' +
+      (buta.length ? ': ' + buta.slice(0, 6).map(function (v) { return esc(v.nama); }).join(', ') + (buta.length > 6 ? ' dan lainnya' : '') : '') + '.</p>';
+  }
+  h += '<h3 class="sub-judul">Penyedia kompetitor yang paling sering diacu</h3><p class="bantu">Kode di bawah nama penyedia adalah bagian tautan e-katalog (katalog.inaproc.id/<i>kode</i>), bisa dipakai untuk memilih kompetitor yang dipantau.</p>' + infoButa + '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Produk berbeda</th><th class="num">Unit</th><th class="num">Total nilai</th><th class="num">Harga tengah di RAB</th>' + (KOMP_ADA ? '<th>Pantauan spy</th>' : '') + '</tr></thead><tbody>' +
     vk.slice(0, bv).map(function (v) {
       var kb = 'kd:v:' + v.key, buka = !!lainBuka[kb];
-      return '<tr><td><button type="button" class="tautan" data-lain="' + esc(kb) + '" aria-expanded="' + buka + '" title="Lihat produk apa saja dari penyedia ini yang disebut RS, beserta volumenya">' + panah(buka) + esc(v.nama) + '</button><div class="kecil">' + esc(v.key) + '</div></td><td class="num">' + v.hg.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + v.prod.length + '</td><td class="num">' + ni.format(v.qty) + '</td><td class="num">' + rp(v.nilai) + '</td><td class="num">' + rp(med(v)) + '</td></tr>' +
-        (buka ? '<tr class="rinci"><td colspan="7" style="background:var(--panel)">' + rincianPenyedia(v) + '</td></tr>' : '');
+      return '<tr><td><button type="button" class="tautan" data-lain="' + esc(kb) + '" aria-expanded="' + buka + '" title="Lihat produk apa saja dari penyedia ini yang disebut RS, beserta volumenya">' + panah(buka) + esc(v.nama) + '</button><div class="kecil">' + esc(v.key) + '</div></td><td class="num">' + v.hg.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + v.prod.length + '</td><td class="num">' + ni.format(v.qty) + '</td><td class="num">' + rp(v.nilai) + '</td><td class="num">' + rp(med(v)) + '</td>' + (KOMP_ADA ? '<td>' + pantauHtml(v.key) + '</td>' : '') + '</tr>' +
+        (buka ? '<tr class="rinci"><td colspan="' + (KOMP_ADA ? 8 : 7) + '" style="background:var(--panel)">' + rincianPenyedia(v) + '</td></tr>' : '');
     }).join('') + '</tbody></table></div>' + lainTombol('komp:penyedia', vk.length, 10);
   return h;
 }
@@ -1605,13 +1624,17 @@ function muatInternal() {
     $('#lencanaMode').textContent = 'Internal'; $('#lencanaMode').className = 'mode internal'; $('#lencanaMode').hidden = false;
     pasangData(j);
     PRODUK = j.produk || []; PETA = j.peta || {};
-    PROD_BY = {}; PRODUK.forEach(function (p) { PROD_BY[p.nama] = p; }); KOR = {}; KEL = {};
+    PROD_BY = {}; PRODUK.forEach(function (p) { PROD_BY[p.nama] = p; }); KOR = {}; KEL = {}; KOMP = {}; KOMP_ADA = false;
     $('#sumber').textContent = ni.format(DATA.length) + ' usulan, ' + ni.format(PRODUK.length) + ' produk sendiri (harga dan stok langsung dari spreadsheet katalog). Diperbarui ' + new Date(j.diperbarui).toLocaleString('id-ID') + '.';
     tampilkan();
     api('koreksi_baca', { sesi: SESI }).then(function (k) {
       KOR = k.koreksi || {}; KEL = k.keluarga || {};
       if (S.tab === 'peluang') render();
     }).catch(function () { /* Apps Script koreksi belum dipasang: fitur koreksi tetap jalan di sesi ini, tanpa penyimpanan */ });
+    api('kompetitor_baca', { sesi: SESI }).then(function (k) {
+      KOMP = {}; (k.daftar || []).forEach(function (x) { KOMP[x.username] = x; }); KOMP_ADA = !!k.ada;
+      if (S.tab === 'peluang') render();
+    }).catch(function () { /* aksi kompetitor_baca belum dipasang atau Sheet kompetitor belum terhubung: kolom Pantauan spy disembunyikan */ });
   }).catch(galatApi);
 }
 function muatBagikan() {
