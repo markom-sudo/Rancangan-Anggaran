@@ -285,6 +285,7 @@ function urutkan(list) {
   var k = S.urut;
   list.sort(function (a, b) {
     if (k === 'nama') return a.nama.localeCompare(b.nama);
+    if (k === 'punya') return ((b.n || 0) > 0) - ((a.n || 0) > 0) || (b.n || 0) - (a.n || 0) || b.rs.size - a.rs.size || b.rows.length - a.rows.length;
     if (k === 'qty') return b.qty - a.qty;
     if (k === 'med') return b.med - a.med;
     if (k === 'nilai') return b.nilai - a.nilai;
@@ -386,6 +387,8 @@ function renderFilter() {
   $('#cari').value = S.q; $('#gap').checked = S.gap;
   $('#lblGap').style.display = INT && S.jenis === 'Alat Kesehatan' && S.tab === 'produk' ? '' : 'none';
   $('#lblUrut').style.display = S.tab === 'produk' ? '' : 'none';
+  var opP = $('#urut option[value=punya]');
+  if (opP) { opP.hidden = opP.disabled = !punyaKatalog(); if (opP.disabled && S.urut === 'punya') S.urut = 'rs'; }
   $('#urut').value = S.urut;
   $$('.tab button').forEach(function (b) { b.setAttribute('aria-selected', b.dataset.tab === S.tab ? 'true' : 'false'); });
 }
