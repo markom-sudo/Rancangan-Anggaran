@@ -9,6 +9,23 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css">
+<script>
+(function () {   // tema: otomatis (ikut perangkat), terang, atau gelap; disimpan di peramban ini
+  var K = 'kamus-tema', R = document.documentElement, T = ['otomatis', 'terang', 'gelap'], L = { otomatis: 'Tema: otomatis', terang: '\u2600 Terang', gelap: '\u263E Gelap' };
+  function baca() { try { var v = localStorage.getItem(K); return T.indexOf(v) >= 0 ? v : 'otomatis'; } catch (e) { return 'otomatis'; } }
+  function pasang(v) { if (v === 'otomatis') R.removeAttribute('data-tema'); else R.setAttribute('data-tema', v); }
+  var now = baca(); pasang(now);
+  document.addEventListener('DOMContentLoaded', function () {
+    var b = document.getElementById('btnTema'); if (!b) return;
+    function tulis() { b.textContent = L[now]; b.setAttribute('aria-label', 'Tampilan: ' + now + '. Klik untuk mengganti.'); }
+    b.addEventListener('click', function () {
+      now = T[(T.indexOf(now) + 1) % T.length]; pasang(now); tulis();
+      try { localStorage.setItem(K, now); } catch (e) { /* mode privat: tema tidak tersimpan */ }
+    });
+    tulis();
+  });
+})();
+</script>
 </head>
 <body class="menunggu">
 <header class="top">
@@ -18,6 +35,7 @@
   </div>
   <div class="aksi" id="aksi">
     <span class="mode" id="lencanaMode" hidden></span>
+    <button type="button" id="btnTema" class="btn btn-tema" title="Ganti tampilan: otomatis (ikut perangkat), terang, atau gelap.">Tema: otomatis</button>
     <button type="button" id="btnBagikan" class="btn hanya-internal">Bagikan</button>
     <button type="button" id="btnExcel" class="btn btn-utama">Unduh Excel</button>
     <button type="button" id="btnKeluar" class="btn hanya-internal">Keluar</button>
