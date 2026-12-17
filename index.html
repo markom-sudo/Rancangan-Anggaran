@@ -1,118 +1,186 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="id">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="robots" content="noindex" />
-  <title>Competitor Intelligence — INAPROC Monitoring</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kamus Kebutuhan RS 2027</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
 </head>
-<body>
-  <div class="app-shell">
-    <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-brand">
-        <div class="brand-logo">CI</div>
-        <div class="brand-text">
-          <div class="brand-title">COMPETITOR</div>
-          <div class="brand-sub">INTELLIGENCE</div>
+<body class="menunggu">
+<header class="top">
+  <div class="brand">
+    <h1>Kamus kebutuhan RS 2027</h1>
+    <p id="sumber" class="sumber"></p>
+  </div>
+  <div class="aksi" id="aksi">
+    <span class="mode" id="lencanaMode" hidden></span>
+    <button type="button" id="btnBagikan" class="btn hanya-internal">Bagikan</button>
+    <button type="button" id="btnExcel" class="btn btn-utama">Unduh Excel</button>
+    <button type="button" id="btnKeluar" class="btn hanya-internal">Keluar</button>
+  </div>
+</header>
+
+<div id="banner" class="banner" role="status" hidden></div>
+
+<div class="layout">
+  <aside class="filter" id="filter" aria-label="Filter">
+    <details class="filter-lipat" open>
+      <summary>Filter</summary>
+
+      <fieldset class="grup">
+        <legend>Jenis</legend>
+        <div class="segmen" id="jenis" role="radiogroup" aria-label="Jenis usulan">
+          <label><input type="radio" name="jenis" value="Alat Kesehatan" checked><span>Alat kesehatan</span></label>
+          <label><input type="radio" name="jenis" value="Sarana"><span>Sarana</span></label>
         </div>
+      </fieldset>
+
+      <fieldset class="grup grup-dd">
+        <legend>Pilih data</legend>
+        <div class="dd-host" data-dd="S.prov"></div>
+        <div class="dd-host" data-dd="S.rs"></div>
+        <div class="dd-host" data-dd="S.ruang"></div>
+        <div class="dd-host" data-dd="S.produk"></div>
+        <p class="bantu">Tidak ada yang dicentang = semua.</p>
+      </fieldset>
+
+      <fieldset class="grup">
+        <legend>Golongan harga</legend>
+        <div class="segmen" id="gmode" role="radiogroup" aria-label="Cara menentukan golongan harga">
+          <label><input type="radio" name="gmode" value="auto" checked><span>Otomatis</span></label>
+          <label class="hanya-internal"><input type="radio" name="gmode" value="produk"><span>Produk kami</span></label>
+          <label><input type="radio" name="gmode" value="manual"><span>Manual</span></label>
+        </div>
+        <input type="text" id="edges" inputmode="decimal" aria-label="Batas golongan harga dalam juta rupiah" autocomplete="off">
+        <p class="bantu" id="gInfo"></p>
+        <div class="preset" id="presetG">
+          <button type="button" class="chip" data-edges="10,30,50,100,250,500,1000">Standar</button>
+          <button type="button" class="chip" data-edges="10,50,120">Tiga lapis</button>
+          <button type="button" class="chip" data-edges="25,100,500">Kasar</button>
+        </div>
+      </fieldset>
+
+      <fieldset class="grup">
+        <legend>Hitung sebaran</legend>
+        <div class="segmen" id="ukur" role="radiogroup" aria-label="Satuan hitung">
+          <label><input type="radio" name="ukur" value="usulan" checked><span>Per usulan</span></label>
+          <label><input type="radio" name="ukur" value="unit"><span>Per unit</span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="grup hanya-internal">
+        <legend>Harga produk sendiri</legend>
+        <div class="segmen" id="pajak" role="radiogroup" aria-label="Basis harga produk sendiri">
+          <label><input type="radio" name="pajak" value="pajak" checked><span>Dengan pajak</span></label>
+          <label><input type="radio" name="pajak" value="dpp"><span>Sebelum pajak</span></label>
+        </div>
+      </fieldset>
+
+      <button type="button" class="tautan reset" id="btnReset">Atur ulang semua filter</button>
+      <button type="button" class="btn btn-utama lihat-hasil" id="btnHasil">Lihat hasil</button>
+    </details>
+  </aside>
+
+  <main class="isi" id="isi">
+    <div class="ringkas" id="ringkas" aria-live="polite"></div>
+    <div id="chipAktif" class="chip-aktif"></div>
+
+    <div class="bar">
+      <div class="tab" role="tablist" aria-label="Tampilan">
+        <button type="button" role="tab" data-tab="produk" aria-selected="true">Per produk</button>
+        <button type="button" role="tab" data-tab="ruangan" aria-selected="false">Per ruangan</button>
+        <button type="button" role="tab" data-tab="data" aria-selected="false">Data rinci</button>
+        <button type="button" role="tab" data-tab="peluang" aria-selected="false" class="hanya-internal">Peluang</button>
       </div>
-
-      <nav class="sidebar-nav" id="sidebarNav">
-        <div class="nav-group">OVERVIEW</div>
-        <a class="nav-item active" data-page="dashboard">Dashboard</a>
-
-        <div class="nav-group">RESEARCH</div>
-        <a class="nav-item" data-page="search">Product Search</a>
-        <a class="nav-item" data-page="categories">Product Categories</a>
-        <a class="nav-item" data-page="competitors">Competitor Database</a>
-        <a class="nav-item" data-page="mapping">Product Mapping</a>
-
-        <div class="nav-group">ANALYTICS</div>
-        <a class="nav-item" data-page="price-analysis">Price Analysis</a>
-        <a class="nav-item" data-page="spec-analysis">Specification Analysis</a>
-        <a class="nav-item" data-page="market-overview">Market Overview</a>
-
-        <div class="nav-group">MONITORING</div>
-        <a class="nav-item" data-page="search-history">Search History</a>
-        <a class="nav-item" data-page="snapshots">Data Snapshots</a>
-
-        <div class="nav-group">SETTINGS</div>
-        <a class="nav-item" data-page="product-config">Product Configuration</a>
-        <a class="nav-item" data-page="general-settings">General Settings</a>
-        <a class="nav-item" data-page="advanced-settings">Advanced Settings</a>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="sched-pill" id="sidebarSchedStatus">
-          <span class="dot"></span>
-          <span>Auto-Scrape: Off</span>
-        </div>
+      <div class="alat" id="alat">
+        <input type="search" id="cari" placeholder="Cari produk atau RS" aria-label="Cari produk atau RS">
+        <label class="cek hanya-internal" id="lblGap"><input type="checkbox" id="gap"><span>Belum ada produk kami</span></label>
+        <label class="pilih" id="lblUrut">
+          <span>Urutkan</span>
+          <select id="urut">
+            <option value="rs">Jumlah RS</option>
+            <option value="qty">Jumlah unit</option>
+            <option value="med">Harga tengah</option>
+            <option value="nilai">Total nilai</option>
+            <option value="nama">Nama A–Z</option>
+          </select>
+        </label>
       </div>
-    </aside>
+    </div>
 
-    <!-- Main Area -->
-    <div class="main-wrap">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button class="btn-icon" id="toggleSidebar" title="Toggle Sidebar">☰</button>
-          <div>
-            <h1 class="page-title" id="pageTitle">Dashboard</h1>
-            <p class="page-subtitle" id="pageSubtitle">Ringkasan pasar kompetitor INAPROC secara real-time</p>
-          </div>
-        </div>
-        <div class="topbar-right">
-          <button class="btn btn-outline btn-sm" id="btnRunAutoNow" title="Jalankan pengambilan data otomatis untuk semua profil aktif sekarang juga">
-            ↻ Sync Harian Sekarang
-          </button>
-          <button class="btn btn-primary btn-sm" onclick="navigateTo('search')" title="Buka halaman pencarian kompetitor INAPROC">
-            + Search Competitors
-          </button>
-        </div>
-      </header>
+    <div id="panel"></div>
+  </main>
+</div>
 
-      <!-- Live Search Progress Banner -->
-      <div class="progress-banner hidden" id="liveSearchBanner">
-        <div class="progress-info">
-          <div class="spinner"></div>
-          <div>
-            <strong id="liveStage">Sedang mencari...</strong>
-            <div class="muted" id="liveStats">0 halaman | 0 produk terkumpul</div>
-          </div>
-        </div>
-        <button class="btn btn-danger btn-sm" id="btnCancelLiveSearch">Batalkan</button>
+<dialog id="dlgMasuk" aria-labelledby="judulMasuk">
+  <form id="formMasuk">
+    <h2 id="judulMasuk">Masuk</h2>
+    <p class="bantu">Mode internal. Berisi perbandingan dengan produk sendiri dan analisis peluang.</p>
+    <label class="isian">
+      <span>Sandi</span>
+      <input type="password" id="sandi" autocomplete="current-password" required>
+    </label>
+    <p class="galat" id="galatMasuk" role="alert" hidden></p>
+    <div class="dlg-aksi">
+      <button type="submit" class="btn btn-utama" id="btnMasuk">Masuk</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgBagikan" class="lebar" aria-labelledby="judulBagikan">
+  <div>
+    <h2 id="judulBagikan">Bagikan data terpilih</h2>
+    <p class="bantu">Penerima hanya menerima data yang cocok dengan pilihan di bawah. Mereka tetap bisa memfilter, mengubah golongan harga, dan mengekspor, tetapi hanya di dalam cakupan ini. Data di luarnya tidak pernah dikirim ke penerima.</p>
+
+    <fieldset class="grup">
+      <legend>Cara membagikan</legend>
+      <div class="segmen" id="bgTipe" role="radiogroup" aria-label="Cara membagikan">
+        <label><input type="radio" name="bgtipe" value="link" checked><span>Tautan</span></label>
+        <label><input type="radio" name="bgtipe" value="xls"><span>File Excel</span></label>
       </div>
+      <p class="bantu">Tautan: penerima membuka halaman ini dengan data terbatas. File Excel: Anda unduh lalu kirim sendiri, tanpa golongan harga dan tanpa data produk kami.</p>
+    </fieldset>
+    <div class="bg-baris">
+      <label class="isian"><span>Nama tautan (untuk Anda)</span><input type="text" id="bgLabel" maxlength="80" placeholder="mis. Jawa Timur, patient monitor"></label>
+      <label class="isian kecil" data-hanya-link><span>Berlaku (hari)</span><input type="number" id="bgHari" min="1" max="365" value="30"></label>
+    </div>
 
-      <main class="content" id="mainContent">
-        <!-- Dynamic page content rendered by app.js -->
-      </main>
+    <fieldset class="grup">
+      <legend>Jenis data</legend>
+      <label class="cek"><input type="checkbox" data-bgjenis="Alat Kesehatan"><span>Alat kesehatan</span></label>
+      <label class="cek"><input type="checkbox" data-bgjenis="Sarana"><span>Sarana</span></label>
+    </fieldset>
+    <div class="bg-dd">
+      <div class="dd-host" data-dd="SH.prov"></div>
+      <div class="dd-host" data-dd="SH.rs"></div>
+      <div class="dd-host" data-dd="SH.ruang"></div>
+      <div class="dd-host" data-dd="SH.produk"></div>
+    </div>
+    <p><button type="button" class="tautan" id="bgPakaiFilter">Pakai filter yang sedang aktif</button></p>
+    <div class="bg-info" id="bgInfo" aria-live="polite"></div>
+
+    <div class="dlg-aksi">
+      <button type="button" class="btn btn-utama" id="bgBuat">Buat tautan</button>
+    </div>
+    <div id="bgHasil"></div>
+
+    <h3 class="sub-judul" data-hanya-link>Tautan yang sudah dibuat</h3>
+    <div id="bgDaftar" class="tabel-bungkus" data-hanya-link></div>
+
+    <div class="dlg-aksi">
+      <button type="button" class="btn" id="bgTutup">Tutup</button>
     </div>
   </div>
+</dialog>
 
-  <!-- Modal -->
-  <div class="modal-backdrop hidden" id="modalBackdrop">
-    <div class="modal-card" id="modalCard">
-      <div class="modal-header">
-        <h3 id="modalTitle">Detail</h3>
-        <button class="btn-icon" onclick="closeModal()">✕</button>
-      </div>
-      <div class="modal-body" id="modalBody"></div>
-    </div>
-  </div>
-
-  <!-- Toast Container -->
-  <div class="toast-container" id="toastContainer"></div>
-
-  <script src="js/config.js"></script>
-  <script src="js/api.js"></script>
-  <script src="js/charts.js"></script>
-  <script src="js/app.js"></script>
-  <!-- Lapisan online: mengganti sumber data dan menyembunyikan fitur yang butuh backend. Harus paling akhir. -->
-  <script src="js/online.js"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="js/jszip.min.js"></script>
+<script src="js/config.js"></script>
+<script src="js/tema.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>
