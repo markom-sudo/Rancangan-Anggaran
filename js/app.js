@@ -297,7 +297,7 @@ function urlRab(r) { return r && r.id && String(r.id).length >= 20 ? 'https://dr
 function sumberHtml(r) {
   var kode = 'RAB ' + esc(r.kode), u = urlRab(r), pos = esc((r.tab ? 'tab ' + r.tab : '') + (r.baris ? ', baris ' + r.baris : ''));
   var k = u
-    ? '<a class="kode tombol-rab" target="_blank" rel="noopener" href="' + esc(u) + '" title="Buka file RAB asli di Google Drive (perlu izin akses ke file itu)">' + kode + ' <span class="ikon" aria-hidden="true">\u2197</span></a>'
+    ? '<a class="kode tombol-rab" target="_blank" rel="noopener" href="' + esc(u) + '" data-pv="' + esc(u) + '" data-pvj="' + kode + '" title="Buka file RAB asli di Google Drive (perlu izin akses ke file itu)">' + kode + ' <span class="ikon" aria-hidden="true">\u2197</span></a>'
     : '<span class="kode tombol-rab nonaktif" aria-disabled="true" title="Kode file RAB. Tautan ke file belum tersedia">' + kode + '</span>';
   return k + '<div class="kecil" title="Posisi data di dalam file RAB">' + pos + '</div>';
 }
@@ -1408,7 +1408,7 @@ function pvTutup() {
   document.body.classList.remove('pv-buka');
 }
 function hostAcuanAman(u) {                     // hanya situs e-katalog yang boleh memegang referensi ke halaman ini
-  try { return /(^|\.)inaproc\.id$/i.test(new URL(u).hostname); } catch (e) { return false; }
+  try { return /(^|\.)inaproc\.id$|^(drive|docs)\.google\.com$/i.test(new URL(u).hostname); } catch (e) { return false; }
 }
 function pvJendela(url) {                       // jendela terpisah di sisi kanan layar; satu jendela dipakai ulang untuk semua tautan
   banner('');
