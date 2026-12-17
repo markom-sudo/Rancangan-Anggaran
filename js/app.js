@@ -291,6 +291,7 @@ function urutkan(list) {
     if (k === 'nilai') return b.nilai - a.nilai;
     return b.rs.size - a.rs.size || b.rows.length - a.rows.length;
   });
+  if (S.balik) list.reverse();
   return list;
 }
 function urlRab(r) { return r && r.id && String(r.id).length >= 20 ? 'https://drive.google.com/open?id=' + encodeURIComponent(r.id) : ''; }
@@ -1714,6 +1715,38 @@ function perRS(rows) {                        // gabung per RS: file, harga, dan
   out.forEach(function (o) { o.ruang = o.daftarRuang.join(', '); o.sub = ''; o.baris = o.daftarBaris.join(', '); });
   return out;
 }
+/* ---------------- klik judul kolom untuk mengurutkan ---------------- */
+function nilaiUrut(sel) {                       // angka (Rp, jt, M, unit) atau teks
+  var t = (sel ? sel.innerText : '').trim().split('\n')[0];
+  var m = t.match(/^(?:Rp|<|≥)?\s*(\d[\d.]*(?:,\d+)?)/i);
+  if (!m) return t.toLowerCase();
+  var x = Number(m[1].replace(/\./g, '').replace(',', '.')), sat = t.match(/\d\s*(jt|M)\b/);
+  return x * (sat ? (sat[1] === 'M' ? 1e9 : 1e6) : 1);
+}
+document.addEventListener('click', function (e) {
+  var th = e.target.closest('th');
+  if (th && !th.querySelector('input') && th.closest('table') && th.closest('table').tBodies[0]) {
+    var tb = th.closest('table').tBodies[0], i = th.cellIndex, naik = th.getAttribute('aria-sort') !== 'ascending';
+    Array.from(th.parentNode.cells).forEach(function (c) { c.removeAttribute('aria-sort'); if (!c.querySelector('input')) c.textContent = c.textContent.replace(/ [▲▼]$/, ''); });
+    th.setAttribute('aria-sort', naik ? 'ascending' : 'descending');
+    th.textContent += naik ? ' ▲' : ' ▼';
+    Array.from(tb.rows).sort(function (a, b) {
+      var x = nilaiUrut(a.cells[i]), y = nilaiUrut(b.cells[i]);
+      var d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'id', { numeric: true });
+      return naik ? d : -d;
+    }).forEach(function (tr) { tb.appendChild(tr); });
+    return;
+  }
+  var sp = e.target.closest('.kepala-produk > span');
+  if (!sp) return;
+  var k = ['nama', 'rs', 'qty', 'med'][Array.prototype.indexOf.call(sp.parentNode.children, sp)];
+  if (!k) return;
+  S.balik = S.urut === k ? !S.balik : false;
+  S.urut = k; $('#urut').value = k; render();
+});
+var gayaUrut = document.createElement('style');
+gayaUrut.textContent = 'th,.kepala-produk>span:nth-child(-n+4){cursor:pointer;user-select:none}';
+document.head.appendChild(gayaUrut);
 function kunciBaris(r) { return [r.id, r.tab, r.baris].join('|'); }
 document.addEventListener('change', function (e) {
   if (!e.target.matches('[data-semua]')) return;
