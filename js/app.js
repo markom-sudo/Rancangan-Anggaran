@@ -499,9 +499,11 @@ function detail(a, pk) {
     }
     h += '</section>';
   }
-  h += '<section><h3>Daftar usulan (' + tampilRows.length + ')</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Provinsi</th><th>Ruangan</th><th class="num">Qty</th><th class="num">Harga satuan</th><th>Golongan</th><th>Penyedia acuan</th><th>Sumber RAB</th></tr></thead><tbody>' +
+  h += '<section><h3>Daftar usulan (' + tampilRows.length + ')</h3>' + (INT ? '<div class="pilih-sendiri"><input type="text" list="dlKelompok" autocomplete="off" data-tujuan placeholder="Kelompok tujuan, mis. ECG 12 Channel"><datalist id="dlKelompok">' +
+    Array.from(new Set(DATA.map(function (r) { return r.produk; }))).sort().map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') +
+    '</datalist> <button type="button" class="tautan" data-pindah>Pindahkan yang dicentang</button></div>' : '') + '<div class="tabel-bungkus"><table class="tabel"><thead><tr>' + (INT ? '<th><input type="checkbox" data-semua aria-label="Pilih semua"></th>' : '') + '<th>RS</th><th>Provinsi</th><th>Ruangan</th><th class="num">Qty</th><th class="num">Harga satuan</th><th>Golongan</th><th>Penyedia acuan</th><th>Sumber RAB</th></tr></thead><tbody>' +
     tampilRows.slice(0, 200).map(function (r) {
-      return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + '</div></td><td>' + esc(r.prov) + '</td><td>' + esc(r.ruang) + (r.sub ? '<div class="kecil">' + esc(r.sub) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + esc(r.harga > 0 ? bandLabels(a.edges)[bandIdx(r.harga, a.edges)] : '-') + '</td><td>' + penyediaHtml(r) + '</td><td>' + sumberHtml(r) + '</td></tr>';
+      return '<tr>' + (INT ? '<td><input type="checkbox" data-pilih="' + esc(kunciBaris(r)) + '" aria-label="Pilih usulan"></td>' : '') + '<td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + '</div></td><td>' + esc(r.prov) + '</td><td>' + esc(r.ruang) + (r.sub ? '<div class="kecil">' + esc(r.sub) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + esc(r.harga > 0 ? bandLabels(a.edges)[bandIdx(r.harga, a.edges)] : '-') + '</td><td>' + penyediaHtml(r) + '</td><td>' + sumberHtml(r) + '</td></tr>';
     }).join('') + '</tbody></table></div>' + (tampilRows.length > 200 ? '<p class="bantu">Menampilkan 200 pertama. Unduh Excel untuk semuanya.</p>' : '') + '</section>';
   return h;
 }
@@ -1699,6 +1701,26 @@ function tampilkan() {
   banner('');
   render();
 }
+function kunciBaris(r) { return [r.id, r.tab, r.baris].join('|'); }
+document.addEventListener('change', function (e) {
+  if (!e.target.matches('[data-semua]')) return;
+  e.target.closest('table').querySelectorAll('[data-pilih]').forEach(function (c) { c.checked = e.target.checked; });
+});
+document.addEventListener('click', function (e) {
+  var t = e.target.closest('[data-pindah]'); if (!t) return;
+  var kotak = t.closest('section'), nama = kotak.querySelector('[data-tujuan]').value.trim();
+  var kunci = Array.from(kotak.querySelectorAll('[data-pilih]:checked')).map(function (c) { return c.dataset.pilih; });
+  if (!kunci.length || !nama) { banner('Centang usulan dan isi kelompok tujuan dulu.'); return; }
+  t.disabled = true;
+  api('pindah_baris', { sesi: SESI, kunci: kunci, nama: nama }).then(function () {
+    DATA.forEach(function (r) { if (kunci.indexOf(kunciBaris(r)) >= 0) r.produk = nama; });
+    banner(''); REV = null; render();
+  }).catch(function (err) {
+    t.disabled = false;
+    if (err.kode === 'sesi') galatApi(err); else banner('Gagal memindahkan: ' + err.message);
+  });
+});
+
 function muatInternal() {
   $('#sumber').textContent = 'Memuat data…';
   return api('data', { sesi: SESI }).then(function (j) {
