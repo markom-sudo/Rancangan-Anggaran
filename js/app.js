@@ -499,12 +499,12 @@ function detail(a, pk) {
     }
     h += '</section>';
   }
-  h += '<section><h3>Daftar usulan (' + tampilRows.length + ')</h3>' + (INT ? '<div class="pilih-sendiri"><input type="text" list="dlKelompok" autocomplete="off" data-tujuan placeholder="Kelompok tujuan, mis. ECG 12 Channel"><datalist id="dlKelompok">' +
+  h += '<section><h3>Daftar usulan (' + perRS(tampilRows).length + ' baris RS, ' + ni.format(tampilRows.reduce(function (a, x) { return a + x.qty; }, 0)) + ' unit)</h3>' + (INT ? '<div class="pilih-sendiri"><input type="text" list="dlKelompok" autocomplete="off" data-tujuan placeholder="Kelompok tujuan, mis. ECG 12 Channel"><datalist id="dlKelompok">' +
     Array.from(new Set(DATA.map(function (r) { return r.produk; }))).sort().map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') +
     '</datalist> <button type="button" class="tautan" data-pindah>Pindahkan yang dicentang</button></div>' : '') + '<div class="tabel-bungkus"><table class="tabel"><thead><tr>' + (INT ? '<th><input type="checkbox" data-semua aria-label="Pilih semua"></th>' : '') + '<th>RS</th><th>Provinsi</th><th>Ruangan</th><th class="num">Qty</th><th class="num">Harga satuan</th><th>Golongan</th><th>Penyedia acuan</th><th>Sumber RAB</th></tr></thead><tbody>' +
-    tampilRows.slice(0, 200).map(function (r) {
-      return '<tr>' + (INT ? '<td><input type="checkbox" data-pilih="' + esc(kunciBaris(r)) + '" aria-label="Pilih usulan"></td>' : '') + '<td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + '</div></td><td>' + esc(r.prov) + '</td><td>' + esc(r.ruang) + (r.sub ? '<div class="kecil">' + esc(r.sub) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + esc(r.harga > 0 ? bandLabels(a.edges)[bandIdx(r.harga, a.edges)] : '-') + '</td><td>' + penyediaHtml(r) + '</td><td>' + sumberHtml(r) + '</td></tr>';
-    }).join('') + '</tbody></table></div>' + (tampilRows.length > 200 ? '<p class="bantu">Menampilkan 200 pertama. Unduh Excel untuk semuanya.</p>' : '') + '</section>';
+    perRS(tampilRows).slice(0, 200).map(function (r) {
+      return '<tr>' + (INT ? '<td><input type="checkbox" data-pilih="' + esc(r.kunci.join('~~')) + '" aria-label="Pilih usulan"></td>' : '') + '<td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + '</div></td><td>' + esc(r.prov) + '</td><td>' + esc(r.ruang) + (r.sub ? '<div class="kecil">' + esc(r.sub) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + esc(r.harga > 0 ? bandLabels(a.edges)[bandIdx(r.harga, a.edges)] : '-') + '</td><td>' + penyediaHtml(r) + '</td><td>' + sumberHtml(r) + '</td></tr>';
+    }).join('') + '</tbody></table></div>' + (perRS(tampilRows).length > 200 ? '<p class="bantu">Menampilkan 200 pertama. Unduh Excel untuk semuanya.</p>' : '') + '</section>';
   return h;
 }
 
@@ -1701,6 +1701,19 @@ function tampilkan() {
   banner('');
   render();
 }
+function perRS(rows) {                        // gabung per RS: file, harga, dan acuan yang sama jadi satu baris
+  var g = {}, out = [];
+  rows.forEach(function (r) {
+    var k = [r.id, r.harga, r.link, r.penyedia, r.satuan].join('|'), o = g[k];
+    if (!o) { o = g[k] = Object.assign({}, r, { qty: 0, total: 0, kunci: [], daftarRuang: [], daftarBaris: [] }); out.push(o); }
+    o.qty += r.qty; o.total += r.total; o.kunci.push(kunciBaris(r));
+    var ru = r.ruang + (r.sub ? ' - ' + r.sub : '');
+    if (o.daftarRuang.indexOf(ru) < 0) o.daftarRuang.push(ru);
+    o.daftarBaris.push((r.tab === o.tab ? '' : r.tab + ' ') + r.baris);
+  });
+  out.forEach(function (o) { o.ruang = o.daftarRuang.join(', '); o.sub = ''; o.baris = o.daftarBaris.join(', '); });
+  return out;
+}
 function kunciBaris(r) { return [r.id, r.tab, r.baris].join('|'); }
 document.addEventListener('change', function (e) {
   if (!e.target.matches('[data-semua]')) return;
@@ -1709,7 +1722,7 @@ document.addEventListener('change', function (e) {
 document.addEventListener('click', function (e) {
   var t = e.target.closest('[data-pindah]'); if (!t) return;
   var kotak = t.closest('section'), nama = kotak.querySelector('[data-tujuan]').value.trim();
-  var kunci = Array.from(kotak.querySelectorAll('[data-pilih]:checked')).map(function (c) { return c.dataset.pilih; });
+  var kunci = Array.from(kotak.querySelectorAll('[data-pilih]:checked')).reduce(function (a, c) { return a.concat(c.dataset.pilih.split('~~')); }, []);
   if (!kunci.length || !nama) { banner('Centang usulan dan isi kelompok tujuan dulu.'); return; }
   t.disabled = true;
   api('pindah_baris', { sesi: SESI, kunci: kunci, nama: nama }).then(function () {
