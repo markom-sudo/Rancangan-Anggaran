@@ -51,7 +51,7 @@ var FK = ['prov', 'rs', 'ruang', 'produk'];                    // dimensi filter
 var DDJ = { prov: 'Provinsi', rs: 'Satuan kerja / RS', ruang: 'Ruangan', produk: 'Produk' };
 var INT = false, SESI = null, TOKEN = null, META = null, CAKUPAN = null;
 var S = {
-  jenis: 'Alat Kesehatan', prov: [], rs: [], ruang: [], produk: [], q: '', gap: false, urut: 'rs',
+  jenis: 'Alat Kesehatan', prov: [], rs: [], ruang: [], produk: [], q: '', kami: '', urut: 'rs',
   edges: CFG.batasHargaAwal.slice(), manual: CFG.batasHargaAwal.slice(), manualSet: false, gmode: 'auto', gcatatan: '', ukur: 'usulan', pajak: 'pajak', tab: 'produk', buka: null, khusus: {}, band: null,
   st: '', tol: 10, tinggi: 60, minrs: 3, ps: 'indeks', qk: '', hal: '', pres: false, jb: '', banding: [], lihatBanding: false
 };
@@ -68,7 +68,7 @@ function enc(s) { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-
 function dec(s) { var b = s.replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '='; return decodeURIComponent(escape(atob(b))); }
 function simpanHash() {
   var o = {
-    j: S.jenis, p: S.prov, s: S.rs, r: S.ruang, pr: S.produk, q: S.q, g: S.gap ? 1 : 0, u: S.urut, e: S.manual, gm: S.gmode, k: S.ukur, x: S.pajak,
+    j: S.jenis, p: S.prov, s: S.rs, r: S.ruang, pr: S.produk, q: S.q, g: S.kami, u: S.urut, e: S.manual, gm: S.gmode, k: S.ukur, x: S.pajak,
     t: S.tab, b: S.buka, kh: S.khusus, st: S.st, tl: S.tol, tg: S.tinggi, mr: S.minrs, hl: S.hal, pm: S.pres ? 1 : 0, jb: S.jb, bd: S.banding, lb: S.lihatBanding ? 1 : 0
   };
   var parts = [];
@@ -88,7 +88,7 @@ function bacaHash() {
     if (o.j) S.jenis = o.j;
     S.prov = arr(o.p); S.rs = arr(o.s); S.ruang = arr(o.r); S.produk = arr(o.pr);
     if (o.q) S.q = String(o.q);
-    S.gap = !!o.g;
+    S.kami = (o.g === 'belum' || o.g === 1) ? 'belum' : (o.g === 'hanya' ? 'hanya' : '');
     if (o.u) S.urut = o.u;
     if (o.e && o.e.length) {
       var em = o.e.map(Number).filter(function (x) { return x > 0 && isFinite(x); });
@@ -385,7 +385,7 @@ function renderFilter() {
   });
   $$('input[name=ukur]').forEach(function (i) { i.checked = i.value === S.ukur; });
   $$('input[name=pajak]').forEach(function (i) { i.checked = i.value === S.pajak; });
-  $('#cari').value = S.q; $('#gap').checked = S.gap;
+  $('#cari').value = S.q; $('#kami').value = S.kami;
   $('#lblGap').style.display = INT && S.jenis === 'Alat Kesehatan' && S.tab === 'produk' ? '' : 'none';
   $('#lblUrut').style.display = S.tab === 'produk' ? '' : 'none';
   var opP = $('#urut option[value=punya]');
@@ -407,7 +407,7 @@ function renderRingkas(rows) {
   var c = [S.jenis];
   FK.forEach(function (key) { if (S[key].length) c.push(DDJ[key] + ': ' + banyak(S[key])); });
   if (S.q) c.push('Cari: ' + S.q);
-  if (INT && S.gap && S.jenis === 'Alat Kesehatan' && S.tab === 'produk') c.push('Belum ada produk kami');
+  if (INT && S.kami && S.jenis === 'Alat Kesehatan' && S.tab === 'produk') c.push(S.kami === 'hanya' ? 'Hanya produk kami' : 'Belum ada produk kami');
   $('#chipAktif').innerHTML = c.map(function (x) { return '<span class="c">' + esc(x) + '</span>'; }).join('');
 }
 
@@ -444,7 +444,7 @@ function punyaKatalog() { return INT && S.jenis === 'Alat Kesehatan' && PRODUK.l
 function renderProduk(rows) {
   var list = agregat(rows), pk = punyaKatalog();
   list.forEach(function (a) { a.n = pk ? cocok(a.nama).daftar.length : 0; });
-  if (S.gap && pk) list = list.filter(function (a) { return a.n === 0; });
+  if (S.kami && pk) list = list.filter(function (a) { return S.kami === 'hanya' ? a.n > 0 : a.n === 0; });
   urutkan(list);
   if (!list.length) { $('#panel').innerHTML = '<div class="kosong-besar"><b>Tidak ada produk yang cocok</b>Longgarkan filter atau kata pencarian.</div>'; return; }
   var bagian = list.slice(0, tampil.produk);
@@ -1218,7 +1218,7 @@ function pasangEvent() {
     var t = e.target, host = t.closest && t.closest('[data-dd]');
     if (host && t.matches('[data-ddv]')) {
       ddUbah(host, function (arr) { var v = t.dataset.ddv, i = arr.indexOf(v); if (t.checked && i < 0) arr.push(v); if (!t.checked && i >= 0) arr.splice(i, 1); });
-    } else if (t.name === 'jenis') { S.jenis = t.value; S.ruang = []; S.produk = []; S.buka = null; S.band = null; S.gap = false; S.st = ''; render(); }
+    } else if (t.name === 'jenis') { S.jenis = t.value; S.ruang = []; S.produk = []; S.buka = null; S.band = null; S.kami = ''; S.st = ''; render(); }
     else if (t.id === 'pilihHal') {
       var pH = PROD_BY[(t.value || '').trim()];
       if (!pH) { if ((t.value || '').trim()) banner('Pilih nama produk dari petunjuk yang muncul saat mengetik.'); return; }
@@ -1231,7 +1231,7 @@ function pasangEvent() {
       if (t.value === 'manual' && !S.manualSet) S.manual = S.edges.slice();   // mulai dari batas yang sedang terlihat
       S.gmode = t.value; S.band = null; render();
     }
-    else if (t.id === 'gap') { S.gap = t.checked; render(); }
+    else if (t.id === 'kami') { S.kami = t.value; tampil.produk = 60; render(); }
     else if (t.id === 'urut') { S.urut = t.value; render(); }
     else if (t.id === 'edges') { var ed = parseEdges(t.value); if (ed) { S.manual = ed; S.manualSet = true; S.gmode = 'manual'; S.band = null; } render(); }
     else if (t.matches('[data-khusus]')) { var ek = parseEdges(t.value); if (ek) S.khusus[t.dataset.khusus] = ek; else delete S.khusus[t.dataset.khusus]; render(); }
@@ -1275,7 +1275,7 @@ function pasangEvent() {
     if (host && t.matches('[data-ddkosong]')) ddUbah(host, function (arr) { arr.length = 0; });
     else if (host && t.matches('[data-ddsemua]')) ddUbah(host, function (arr) { (host._vis || []).forEach(function (v) { if (arr.indexOf(v) < 0) arr.push(v); }); });
     else if (t.id === 'btnHasil') { $('.filter-lipat').open = false; $('#isi').scrollIntoView(); }
-    else if (t.id === 'btnReset') { S.prov = []; S.rs = []; S.ruang = []; S.produk = []; S.q = ''; S.gap = false; S.band = null; S.st = ''; S.jb = ''; S.banding = []; S.manual = CFG.batasHargaAwal.slice(); S.manualSet = false; S.gmode = 'auto'; S.khusus = {}; $$('[data-ddcari]').forEach(function (i) { i.value = ''; }); render(); }
+    else if (t.id === 'btnReset') { S.prov = []; S.rs = []; S.ruang = []; S.produk = []; S.q = ''; S.kami = ''; S.band = null; S.st = ''; S.jb = ''; S.banding = []; S.manual = CFG.batasHargaAwal.slice(); S.manualSet = false; S.gmode = 'auto'; S.khusus = {}; $$('[data-ddcari]').forEach(function (i) { i.value = ''; }); render(); }
     else if (t.dataset.edges) { S.manual = parseEdges(t.dataset.edges); S.manualSet = true; S.gmode = 'manual'; S.band = null; render(); }
     else if (t.dataset.tab) { S.tab = t.dataset.tab; S.hal = ''; S.pres = false; S.band = null; render(); }
     else if (t.dataset.kembali !== undefined) { S.hal = ''; S.pres = false; render(); window.scrollTo(0, posisiDaftar); }
@@ -1464,7 +1464,7 @@ var H_ID = {
   btnReset: 'Kembalikan semua filter dan golongan harga ke pengaturan awal.',
   lencanaMode: 'Mode yang sedang dipakai. Internal: lengkap dengan perbandingan produk kami. Data bagikan: hanya data pada tautan ini.',
   cari: 'Cari berdasarkan nama produk (baku maupun nama asal di RAB) atau nama RS.',
-  gap: 'Tampilkan hanya produk baku yang belum punya padanan di katalog produk kami.',
+  kami: 'Saring produk baku: semua, hanya yang belum ada produk kami, atau hanya yang sudah ada produk kami.',
   urut: 'Urutan daftar produk.',
   edges: 'Batas golongan harga dalam juta rupiah, dipisah koma. Mengetik di sini otomatis beralih ke mode Manual.',
   gInfo: 'Penjelasan cara batas golongan harga ditentukan saat ini.',
