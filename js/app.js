@@ -491,8 +491,8 @@ function detail(a, pk) {
         if (c.daftar.length > BATAS_BANDING) h += '<button type="button" class="tautan lainnya" data-lainnya="' + esc(a.nama) + '" aria-expanded="' + bukaLain + '">' + (bukaLain ? 'Tampilkan ' + BATAS_BANDING + ' saja' : 'Lainnya (' + (c.daftar.length - BATAS_BANDING) + ')') + '</button>';
         h += '<p class="bantu">Persentase tinggi berarti harga kami di bawah banyak anggaran usulan RS.</p>';
       } else h += '<p class="kosong-info">' + (c.manual ? 'Ditandai bukan produk kami. Tidak dihitung di Peluang.' : 'Belum ada produk kami yang cocok. Pilih manual di bawah bila ada.') + '</p>';
-      h += '<div class="pilih-sendiri"><select data-tambah="' + esc(a.nama) + '" aria-label="Tambah produk sendiri"><option value="">Tambah produk sendiri…</option>' +
-        PRODUK.filter(function (p) { return CFG.kategoriDiabaikan.indexOf(p.kat) < 0; }).map(function (p) { return '<option value="' + esc(p.nama) + '">' + esc(p.nama + labelStatus(p)) + '</option>'; }).join('') + '</select>' +
+      h += '<div class="pilih-sendiri"><input type="text" list="dlTambah" autocomplete="off" data-tambah="' + esc(a.nama) + '" aria-label="Tambah produk sendiri" placeholder="Ketik nama produk sendiri…"><datalist id="dlTambah">' +
+        PRODUK.filter(function (p) { return CFG.kategoriDiabaikan.indexOf(p.kat) < 0; }).map(function (p) { return '<option value="' + esc(p.nama) + '">' + esc(p.nama + labelStatus(p)) + '</option>'; }).join('') + '</datalist>' +
         (c.daftar.length ? '<button type="button" class="tautan" data-tanpa="' + esc(a.nama) + '">Bukan produk kami</button>' : '') +
         (c.manual ? '<button type="button" class="tautan" data-auto="' + esc(a.nama) + '">Kembali ke otomatis</button>' : '') + '</div>' +
         '<p class="bantu">Pilihan manual tersimpan di sheet Peta_Banding dan berlaku untuk semua.</p>';
@@ -1251,7 +1251,7 @@ function pasangEvent() {
       if (t.checked && i < 0) SH.jenis.push(v); if (!t.checked && i >= 0) SH.jenis.splice(i, 1);
       renderBagikan();
     }
-    else if (t.matches('[data-tambah]') && t.value) {
+    else if (t.matches('[data-tambah]') && PRODUK.some(function (p) { return p.nama === t.value; })) {
       var n = t.dataset.tambah, cur = cocok(n).daftar.map(function (p2) { return p2.nama; });
       if (cur.indexOf(t.value) < 0) cur = cur.concat([t.value]);
       simpanPeta(n, cur);
