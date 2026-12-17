@@ -1,1749 +1,2841 @@
-(function () {
-'use strict';
-var CFG = window.RAB_CONFIG;
-var $ = function (s, r) { return (r || document).querySelector(s); };
-var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+/* Competitor Intelligence — Main SPA Controller & Page Renderers */
 
-/* ---------------- util ---------------- */
-function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-var nf = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 });
-var ni = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
-function rp(v) {
-  if (!v) return '-';
-  if (v >= 1e9) return 'Rp ' + nf.format(v / 1e9) + ' M';
-  if (v >= 1e6) return 'Rp ' + nf.format(v / 1e6) + ' jt';
-  return 'Rp ' + ni.format(v);
+const STATE = {
+  page: "dashboard",
+  profiles: [],
+  activeSessionId: null,
+  eventSource: null,
+  searchState: {
+    mode: "category",
+    page: 1,
+    page_size: 25,
+    sort_by: "last_updated_at",
+    sort_dir: "desc",
+    session_id: "",
+  },
+};
+
+const PAGE_META = {
+  dashboard: ["Dashboard", "Ringkasan pasar kompetitor INAPROC secara real-time"],
+  search: ["Product Search", "Temukan dan bandingkan produk kompetitor dari katalog INAPROC"],
+  categories: ["Product Categories", "Daftar profil kategori alat kesehatan yang dipantau"],
+  competitors: ["Competitor Database", "Penyedia kompetitor + spy: pantau penyedia ber-NIE/AKD dan bermerek lewat log manuver dan catatan manual"],
+  mapping: ["Product Mapping", "Petakan produk internal perusahaan ke profil pencarian kompetitor"],
+  "price-analysis": ["Price Analysis", "Analisis posisi harga produk internal dibanding median pasar"],
+  "spec-analysis": ["Specification Analysis", "Matriks perbandingan spesifikasi teknis dan verifikasi manual"],
+  "market-overview": ["Market Overview", "Intelijen pasar berdasarkan kategori, wilayah, dan merek"],
+  "search-history": ["Search History", "Riwayat sesi pencarian dan pengambilan data"],
+  snapshots: ["Data Snapshots", "Pelacakan perubahan harga dan produk baru antar snapshot harian"],
+  "product-config": ["Product Configuration", "Kelola profil pencarian, kata kunci, dan aturan spesifikasi tanpa edit JSON"],
+  "general-settings": ["General Settings", "Pengaturan aplikasi, jadwal otomatis harian, backup, dan Google Sheets"],
+  "advanced-settings": ["Advanced Settings", "Konfigurasi teknis Playwright, timeout, retry, dan log sistem"],
+};
+
+// ------------------------------------------------------------------ Init & Navigation
+document.addEventListener("DOMContentLoaded", async () => {
+  // Menu "Product Categories" tidak dipakai: sembunyikan dari sidebar.
+  document.querySelectorAll('.nav-item[data-page="categories"]').forEach((el) => el.remove());
+  document.getElementById("toggleSidebar").addEventListener("click", () => {
+    const sb = document.getElementById("sidebar");
+    const mw = document.querySelector(".main-wrap");
+    if (window.innerWidth <= 900) sb.classList.toggle("open");
+    else {
+      sb.classList.toggle("collapsed");
+      mw.classList.toggle("expanded");
+    }
+  });
+
+  document.querySelectorAll(".nav-item").forEach((el) => {
+    el.addEventListener("click", () => navigateTo(el.dataset.page));
+  });
+
+  document.getElementById("btnRunAutoNow").addEventListener("click", async () => {
+    try {
+      const task = await apiPost("/api/scheduler/run-now");
+      showToast("Sync harian dimulai di background", "success");
+      attachLiveSession(task.id);
+    } catch (e) {
+      showToast(e.message, "error");
+    }
+  });
+
+  document.getElementById("btnCancelLiveSearch").addEventListener("click", async () => {
+    if (!STATE.activeSessionId) return;
+    try {
+      await apiPost(`/api/search/${STATE.activeSessionId}/cancel`);
+      showToast("Permintaan pembatalan dikirim", "info");
+    } catch (e) {
+      showToast(e.message, "error");
+    }
+  });
+
+  await refreshProfiles();
+  await refreshSchedulerPill();
+  await checkActiveRunningSession();
+  initSpyUI();
+  navigateTo("dashboard");
+});
+
+async function checkActiveRunningSession() {
+  try {
+    const res = await apiGet("/api/search-history?limit=5");
+    const active = (res.items || []).find((s) => s.status === "running" || s.status === "queued");
+    if (active) {
+      attachLiveSession(active.id);
+    }
+  } catch (_) {}
 }
-function rpPenuh(v) { return 'Rp ' + ni.format(v); }
-function median(a) {
-  if (!a.length) return 0;
-  var s = a.slice().sort(function (x, y) { return x - y; }), n = s.length;
-  return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+
+async function refreshProfiles() {
+  try {
+    const res = await apiGet("/api/profiles");
+    STATE.profiles = res.items || [];
+  } catch (e) {
+    STATE.profiles = [];
+  }
 }
-function uniq(a) { return Array.from(new Set(a)); }
-function jtLabel(x) { return x >= 1000 ? nf.format(x / 1000) + ' M' : nf.format(x) + ' jt'; }
-function bandLabels(edges) {
-  var out = [];
-  for (var i = 0; i <= edges.length; i++) {
-    if (i === 0) out.push('< ' + jtLabel(edges[0]));
-    else if (i === edges.length) out.push('≥ ' + jtLabel(edges[i - 1]));
-    else out.push(jtLabel(edges[i - 1]).replace(' jt', '') + '–' + jtLabel(edges[i]));
+
+async function refreshSchedulerPill() {
+  try {
+    const s = await apiGet("/api/settings");
+    const pill = document.getElementById("sidebarSchedStatus");
+    if (s.scheduler_enabled) {
+      pill.classList.add("on");
+      const n = Number(s.scheduler_interval_days) || 1;
+      pill.querySelector("span:last-child").textContent = `Auto-Scrape: ${s.scheduler_time || "07:00"}${n > 1 ? ` / ${n} hari` : ""}`;
+    } else {
+      pill.classList.remove("on");
+      pill.querySelector("span:last-child").textContent = "Auto-Scrape: Off";
+    }
+  } catch (_) {}
+}
+
+function navigateTo(page) {
+  STATE.page = page;
+  document.querySelectorAll(".nav-item").forEach((el) => {
+    el.classList.toggle("active", el.dataset.page === page);
+  });
+  const meta = PAGE_META[page] || [page, ""];
+  document.getElementById("pageTitle").textContent = meta[0];
+  document.getElementById("pageSubtitle").textContent = meta[1];
+  if (window.innerWidth <= 900) document.getElementById("sidebar").classList.remove("open");
+  renderPage(page);
+}
+
+async function renderPage(page) {
+  const token = (STATE.renderToken = (STATE.renderToken || 0) + 1);
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `<div class="card"><div class="muted">Memuat data...</div></div>`;
+  try {
+    if (page === "dashboard") await renderDashboard();
+    else if (page === "search") await renderSearchPage();
+    else if (page === "categories") await renderCategoriesPage();
+    else if (page === "competitors") await renderCompetitorsPage();
+    else if (page === "mapping") await renderMappingPage();
+    else if (page === "price-analysis") await renderPriceAnalysisPage();
+    else if (page === "spec-analysis") await renderSpecAnalysisPage();
+    else if (page === "market-overview") await renderMarketOverviewPage();
+    else if (page === "search-history") await renderSearchHistoryPage();
+    else if (page === "snapshots") await renderSnapshotsPage();
+    else if (page === "product-config") await renderProductConfigPage();
+    else if (page === "general-settings") await renderGeneralSettingsPage();
+    else if (page === "advanced-settings") await renderAdvancedSettingsPage();
+  } catch (e) {
+    // Pengguna sudah pindah halaman saat halaman ini masih memuat (umum di jaringan LAN yang lebih lambat):
+    // abaikan error dari render lama supaya tidak menimpa halaman yang sedang dibuka.
+    if (token !== STATE.renderToken) return;
+    main.innerHTML = `<div class="card"><div class="badge badge-red">Error</div> <span style="margin-left:8px">${esc(e.message)}</span></div>`;
+  }
+}
+
+function profileOptionsHtml(selectedName = "", includeAll = true) {
+  let html = includeAll ? `<option value="">Semua Kategori / Profil</option>` : "";
+  for (const p of STATE.profiles) {
+    const sel = p.name === selectedName ? "selected" : "";
+    html += `<option value="${esc(p.name)}" data-id="${p.id}" ${sel}>${esc(p.name)}</option>`;
+  }
+  return html;
+}
+
+// ------------------------------------------------------------------ Live Search SSE
+function attachLiveSession(sessionId) {
+  STATE.activeSessionId = sessionId;
+  const banner = document.getElementById("liveSearchBanner");
+  banner.classList.remove("hidden");
+  if (STATE.eventSource) STATE.eventSource.close();
+
+  const es = new EventSource(`/api/search/${sessionId}/stream`);
+  STATE.eventSource = es;
+
+  es.addEventListener("progress", (ev) => {
+    const d = JSON.parse(ev.data);
+    document.getElementById("liveStage").textContent = d.stage || d.status;
+    document.getElementById("liveStats").textContent =
+      `${d.pages_processed || 0} halaman diproses | ${d.products_collected || 0} produk terkumpul`;
+
+    if (["completed", "failed", "cancelled"].includes(d.status)) {
+      es.close();
+      STATE.eventSource = null;
+      setTimeout(() => banner.classList.add("hidden"), 2500);
+      if (d.status === "completed") {
+        showToast(`Pencarian selesai: ${d.products_collected} produk dikumpulkan`, "success");
+        STATE.searchState.session_id = sessionId;
+        if (STATE.page === "search") loadSearchResults();
+        else if (STATE.page === "dashboard") renderDashboard();
+      } else if (d.status === "failed") {
+        showToast(d.error_message || "Pencarian gagal", "error");
+      } else {
+        showToast("Pencarian dibatalkan", "info");
+      }
+    }
+  });
+
+  es.onerror = () => {
+    es.close();
+    STATE.eventSource = null;
+  };
+}
+
+// ------------------------------------------------------------------ 1. Dashboard
+async function renderDashboard() {
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card" style="background:#EFF6FF;border-color:#BFDBFE;padding:14px 20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+          <strong style="color:var(--primary);">Panduan Cepat Operator:</strong>
+          <span class="muted" style="color:var(--text);margin-left:6px;">
+            <b>1.</b> Cari / cocokkan barang di <a href="#" onclick="navigateTo('search');return false;"><b>Product Search</b></a>
+            &nbsp;→&nbsp; <b>2.</b> Cek posisi SPH & Pagu di <a href="#" onclick="navigateTo('price-analysis');return false;"><b>Price Analysis</b></a>
+            &nbsp;→&nbsp; <b>3.</b> Bagikan ke tim lewat <a href="#" onclick="navigateTo('general-settings');return false;"><b>Google Sheets</b></a>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="card" style="padding:14px 20px;">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <select id="dashProfFilter" style="width:240px;">${profileOptionsHtml()}</select>
+          <select id="dashDaysFilter" style="width:160px;">
+            <option value="7">7 Hari Terakhir</option>
+            <option value="30" selected>30 Hari Terakhir</option>
+            <option value="90">90 Hari Terakhir</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-outline btn-sm" onclick="downloadExport('xlsx', document.getElementById('dashProfFilter').value)">Export Excel</button>
+          <button class="btn btn-outline btn-sm" onclick="downloadExport('pdf', document.getElementById('dashProfFilter').value)">Export PDF</button>
+        </div>
+      </div>
+    </div>
+    <div class="kpi-grid" id="dashKpis"></div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Distribusi Harga Kompetitor</div>
+          <div class="muted" id="dashPriceMeta"></div>
+        </div>
+        <div class="chart-box"><canvas id="chartDashPrice"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Top Kompetitor (Jumlah Produk)</div>
+        </div>
+        <div class="chart-box"><canvas id="chartDashTopComp"></canvas></div>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><div class="card-title">Perubahan Harga Terbaru</div></div>
+        <div id="dashPriceChanges"></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">Produk Kompetitor Baru Terdeteksi</div></div>
+        <div id="dashNewProducts"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">Aktivitas & Log Terakhir</div></div>
+      <div id="dashActivities"></div>
+    </div>
+  `;
+
+  const loadDash = async () => {
+    const prof = document.getElementById("dashProfFilter").value;
+    const days = document.getElementById("dashDaysFilter").value;
+    const d = await apiGet(`/api/dashboard?profile_name=${encodeURIComponent(prof)}&days=${days}`);
+    const k = d.kpis;
+    document.getElementById("dashKpis").innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">Total Products Monitored</div><div class="kpi-value">${k.total_products_monitored}</div><div class="kpi-sub">Produk kompetitor aktif</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Competitors</div><div class="kpi-value">${k.total_competitors}</div><div class="kpi-sub">Penyedia unik</div></div>
+      <div class="kpi-card"><div class="kpi-label">Matching Products</div><div class="kpi-value" style="color:var(--success)">${k.matching_products}</div><div class="kpi-sub">Sesuai spesifikasi</div></div>
+      <div class="kpi-card"><div class="kpi-label">Needs Verification</div><div class="kpi-value" style="color:var(--warning)">${k.products_requiring_verification}</div><div class="kpi-sub">Perlu tinjauan manual</div></div>
+      <div class="kpi-card"><div class="kpi-label">New Competitors (7d)</div><div class="kpi-value" style="color:var(--primary)">${k.newly_discovered_competitors}</div><div class="kpi-sub">Penyedia baru ditemukan</div></div>
+    `;
+
+    const pd = d.price_distribution;
+    document.getElementById("dashPriceMeta").textContent =
+      `Median: ${fmtIDR(pd.median_price)} | Avg: ${fmtIDR(pd.avg_price)} | Internal: ${fmtIDR(pd.internal_price)}`;
+    renderBarChart(
+      "chartDashPrice",
+      (pd.bins || []).map((b) => b.label),
+      [{ label: "Jumlah Produk", data: (pd.bins || []).map((b) => b.count), backgroundColor: "#2563EB", borderRadius: 6 }]
+    );
+
+    const tc = d.top_competitors || [];
+    renderBarChart(
+      "chartDashTopComp",
+      tc.map((c) => (c.seller_name || c.seller_username || "").slice(0, 24)),
+      [{ label: "Produk", data: tc.map((c) => c.product_count), backgroundColor: "#16A34A", borderRadius: 6 }],
+      true
+    );
+
+    const pc = d.price_changes || [];
+    document.getElementById("dashPriceChanges").innerHTML = pc.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Produk</th><th>Lama</th><th>Baru</th><th>Selisih</th></tr></thead><tbody>
+          ${pc.map((x) => `<tr><td>${esc(x.product_name.slice(0, 40))}</td><td>${fmtIDR(x.price_old)}</td><td>${fmtIDR(x.price_new)}</td>
+          <td><span class="badge ${x.diff > 0 ? "badge-red" : "badge-green"}">${x.pct_change > 0 ? "+" : ""}${x.pct_change}%</span></td></tr>`).join("")}
+        </tbody></table></div>`
+      : `<div class="empty-state">Belum ada perbandingan snapshot (>= 2 tanggal snapshot diperlukan).</div>`;
+
+    const np = d.newly_discovered_products || [];
+    document.getElementById("dashNewProducts").innerHTML = np.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Produk</th><th>Penyedia</th><th>Harga</th><th>Status</th></tr></thead><tbody>
+          ${np.map((x) => `<tr><td><a href="#" onclick="openProductModal('${esc(x.product_id)}');return false;">${esc(x.name.slice(0, 40))}</a></td>
+          <td>${esc(x.seller_name)}</td><td>${fmtIDR(x.price)}</td><td>${specBadge(x)}</td></tr>`).join("")}
+        </tbody></table></div>`
+      : `<div class="empty-state">Belum ada produk baru pada rentang waktu ini.</div>`;
+
+    const sess = d.recent_activities?.sessions || [];
+    document.getElementById("dashActivities").innerHTML = sess.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Mode</th><th>Profil</th><th>Status</th><th>Produk</th><th>Durasi</th></tr></thead><tbody>
+          ${sess.map((s) => `<tr><td>${fmtDate(s.started_at)}</td><td>${esc(s.mode)}</td><td>${esc(s.profile_name)}</td>
+          <td><span class="badge ${s.status === "completed" ? "badge-green" : s.status === "failed" ? "badge-red" : "badge-blue"}">${esc(s.status)}</span></td>
+          <td>${s.products_collected || 0}</td><td>${s.duration_seconds || 0}s</td></tr>`).join("")}
+        </tbody></table></div>`
+      : `<div class="empty-state">Belum ada aktivitas pencarian.</div>`;
+  };
+
+  document.getElementById("dashProfFilter").addEventListener("change", loadDash);
+  document.getElementById("dashDaysFilter").addEventListener("change", loadDash);
+  await loadDash();
+}
+
+// ------------------------------------------------------------------ 2. Product Search
+async function renderSearchPage() {
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title" style="font-size:17px;">Find Competitors</div>
+          <div class="muted">Pilih kategori produk atau masukkan kata kunci bebas, lalu klik Search Competitors</div>
+        </div>
+        <div class="tabs" style="margin-bottom:0;border:none;">
+          <button class="tab-btn active" id="tabModeCat" onclick="switchSearchMode('category')" title="Cari berdasarkan profil kategori & aturan spesifikasi yang sudah dikonfigurasi">Category Search</button>
+          <button class="tab-btn" id="tabModeFree" onclick="switchSearchMode('free')" title="Cari kata kunci bebas apa saja di katalog INAPROC">Free Search</button>
+          <button class="tab-btn" id="tabModeTender" onclick="switchSearchMode('tender')" title="Tempel spesifikasi kunci tender untuk mencari kompetitor yang paling mendekati secara instan">Tender Spec Matcher</button>
+        </div>
+      </div>
+
+      <div id="globalExcludeBox" style="margin:0 0 12px;padding:10px 12px;border:1px dashed var(--border, #CBD5E1);border-radius:8px;">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+          <div class="form-group" style="flex:1;min-width:260px;margin-bottom:0;">
+            <label title="Berlaku global: Category Search, Free Search, Tender Spec Matcher, dan export. Dicocokkan ke merek, nama produk, dan nama penyedia (huruf besar/kecil tidak berpengaruh).">Pengecualian Global (kata kunci)</label>
+            <input type="text" id="globalExclude" placeholder="Contoh: Kalmed, Endo, Abbott (pisahkan dengan koma)" />
+          </div>
+          <button type="button" class="btn btn-outline" id="btnSaveExclude">Simpan Pengecualian</button>
+        </div>
+        <div class="muted" style="margin-top:4px;">Produk yang merek, nama, atau penyedianya memuat kata ini tidak ditampilkan di semua pencarian. Produk Elitech tidak terpengaruh. Kosongkan lalu simpan untuk mematikan.</div>
+      </div>
+
+      <div id="searchCatBox" class="form-grid">
+        <div class="form-group">
+          <label>Pilih Profil / Kategori Produk</label>
+          <select id="srchProfileId">
+            ${STATE.profiles.map((p) => `<option value="${p.id}" data-name="${esc(p.name)}">${esc(p.name)} (${(p.keywords || []).length} kata kunci)</option>`).join("")}
+          </select>
+        </div>
+      </div>
+
+      <div id="searchFreeBox" class="form-grid hidden">
+        <div class="form-group">
+          <label>Kata Kunci Pencarian</label>
+          <input type="text" id="srchKeyword" placeholder="Nama, merek, NIE / AKL / AKD, SKP-IP, atau kata di spesifikasi..." />
+          <div class="muted" style="margin-top:4px;">Bisa berupa nama, merek, penyedia, nomor izin edar (NIE/AKL/AKD), SKP-IP, atau kata apa pun di spesifikasi dan deskripsi produk. Hasilnya dicari di data tersimpan dulu; kalau belum ada, baru di INAPROC.</div>
+          <div style="margin-top:6px;"><button type="button" class="btn btn-outline btn-sm" id="btnLocalAll" title="Cari hanya di data yang sudah tersimpan (nama, merek, penyedia, NIE, SKP-IP, spesifikasi, deskripsi), tanpa mengakses INAPROC">Cari di Semua Data Tersimpan</button></div>
+        </div>
+        <div class="form-group">
+          <label>Metode Pencocokan</label>
+          <select id="srchMatchMode">
+            <option value="name_and_spec">Name and Specification Matching</option>
+            <option value="name_only">Name Matching Only</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="searchTenderBox" class="hidden">
+        <div class="form-grid">
+          <div class="form-group">
+            <label title="Pilih kategori produk yang ingin dicocokkan">Kategori / Profil</label>
+            <select id="tmProfile">${profileOptionsHtml()}</select>
+          </div>
+          <div class="form-group">
+            <label title="Opsional: masukkan harga estimasi / SPH Anda untuk mengurutkan berdasarkan kedekatan harga">Target Harga / SPH (Rp, Opsional)</label>
+            <input type="text" inputmode="numeric" class="idr-input" id="tmTargetPrice" placeholder="Contoh: 1.443.000 atau 20.000.000" />
+          </div>
+          <div class="form-group">
+            <label title="Opsional: harga yang akan kita tawarkan (exc PPN). Jika diisi, harga kompetitor diberi warna: hijau = kita lebih murah (menang), merah = kompetitor lebih murah (kalah), lengkap dengan selisihnya">Penawaran Internal (Rp, Opsional)</label>
+            <input type="text" inputmode="numeric" class="idr-input" id="tmInternalOffer" placeholder="Contoh: 8.000.000" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label title="Pisahkan beberapa spesifikasi kunci dengan koma atau baris baru">Catatan / Spesifikasi Kunci Tender</label>
+          <textarea id="tmSpecNotes" rows="2" placeholder="Contoh Nebulizer: air jet, 6 ml, 65 dB, adult, pediatric &#10;Contoh Oximeter: neonate, SpO2, PI, RS-232, battery"></textarea>
+        </div>
+        <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin:2px 0 12px;">
+          <span style="font-size:12.5px;font-weight:600;">Filter:</span>
+          <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Produk Dalam Negeri. Jika PDN dan Import sama-sama dicentang, keduanya ditampilkan."><input type="checkbox" id="tmPdn" style="width:auto;" /> PDN</label>
+          <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Produk impor. Jika PDN dan Import sama-sama dicentang, keduanya ditampilkan."><input type="checkbox" id="tmImport" style="width:auto;" /> Import</label>
+          <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Hanya produk yang berlabel Verified di INAPROC"><input type="checkbox" id="tmVerified" style="width:auto;" /> Verified</label>
+          <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Hanya produk layak tender: merek terisi (bukan '-') dan punya NIE atau SKP-IP."><input type="checkbox" id="tmBranded" style="width:auto;" /> Hanya Bermerek (Brand)</label>
+          <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;" title="Hanya produk dengan nilai TKDN minimal sekian persen">Minimum TKDN (%) <input type="number" id="tmMinTkdn" min="0" max="100" step="any" placeholder="mis. 25" style="width:90px;" /></label>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;">
+          <button class="btn btn-primary" id="btnTenderMatch">Cari yang Paling Mendekati</button>
+          <span class="muted">Mencari langsung ke Spesifikasi Produk, Deskripsi, & NIE yang tersimpan (dengan highlight).</span>
+        </div>
+      </div>
+
+      <div id="searchScrapeFilters">
+      <div class="form-grid" style="margin-top:8px;">
+        <div class="form-group"><label>Harga Minimum (Rp)</label><input type="text" inputmode="numeric" class="idr-input" id="fltMinPrice" placeholder="Contoh: 15.000.000" /></div>
+        <div class="form-group"><label>Harga Maksimum (Rp)</label><input type="text" inputmode="numeric" class="idr-input" id="fltMaxPrice" placeholder="Opsional" /></div>
+        <div class="form-group"><label>Merek (Brand)</label><input type="text" id="fltBrand" placeholder="Filter merek..." /></div>
+        <div class="form-group"><label>Penyedia (Provider)</label><input type="text" id="fltProvider" placeholder="Filter nama toko..." /></div>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin:2px 0 10px;">
+        <span style="font-size:12.5px;font-weight:600;">Label Produk:</span>
+        <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Produk Dalam Negeri. Jika PDN dan Import sama-sama dicentang, keduanya ditampilkan."><input type="checkbox" id="fltPdn" style="width:auto;" /> PDN</label>
+        <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Produk impor. Jika PDN dan Import sama-sama dicentang, keduanya ditampilkan."><input type="checkbox" id="fltImport" style="width:auto;" /> Import</label>
+        <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Hanya produk yang berlabel Verified di INAPROC"><input type="checkbox" id="fltVerified" style="width:auto;" /> Verified</label>
+        <label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer;" title="Hanya produk yang punya merek (brand). Penyedia tanpa merek umumnya distributor. Saat Search Competitors dijalankan, produk tanpa merek juga dilewati sehingga scraping lebih cepat."><input type="checkbox" id="fltBranded" style="width:auto;" /> Hanya Bermerek (Brand)</label>
+        <span class="muted">Label PDN/Import/Verified menyaring tampilan. "Hanya Bermerek" juga membatasi data yang diambil saat scraping.</span>
+      </div>
+
+      <details class="advanced-box">
+        <summary title="Klik untuk membuka filter tambahan seperti provinsi, TKDN, dan jumlah halaman">Advanced Filters</summary>
+        <div class="form-grid" style="margin-top:12px;">
+          <div class="form-group"><label title="Saring penyedia berdasarkan nama provinsi">Provinsi</label><input type="text" id="fltProvince" placeholder="Contoh: Jawa Timur" /></div>
+          <div class="form-group"><label title="Hanya tampilkan produk dengan nilai TKDN minimal sekian persen">Minimum TKDN (%)</label><input type="number" id="fltTkdn" placeholder="Contoh: 25" /></div>
+          <div class="form-group"><label title="Batas maksimal halaman hasil pencarian INAPROC yang diambil per kata kunci">Number of Search Pages</label><input type="number" id="fltMaxPages" value="6" min="1" max="30" /></div>
+          <div class="form-group"><label title="Filter hasil tabel berdasarkan kecocokan spesifikasi">Filter Status Spesifikasi (Tabel)</label>
+            <select id="fltSpecStatus">
+              <option value="">Semua Status</option>
+              <option value="SESUAI">Matching (Green)</option>
+              <option value="PERLU_CEK">Needs Verification (Yellow)</option>
+              <option value="TIDAK_SESUAI">Not Matching (Red)</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+        <div style="display:flex;gap:10px;">
+          <button class="btn btn-primary" id="btnStartScrape" title="Pakai data tersimpan bila lebih baru dari batas hari di Pengaturan; kalau tidak ada atau sudah lama, ambil dari INAPROC">SEARCH COMPETITORS</button>
+          <button class="btn btn-outline" id="btnFilterExisting" title="Saring data produk yang sudah tersimpan di database lokal tanpa scraping ulang">Filter Data Tersimpan</button>
+          <button class="btn btn-outline" id="btnResetSearch" title="Kosongkan semua filter pencarian">RESET FILTERS</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-outline btn-sm" onclick="downloadExport('csv', getSelectedSearchProfileName(), STATE.searchState.session_id)">CSV</button>
+          <button class="btn btn-outline btn-sm" onclick="downloadExport('xlsx', getSelectedSearchProfileName(), STATE.searchState.session_id)">Excel</button>
+          <button class="btn btn-outline btn-sm" onclick="downloadExport('pdf', getSelectedSearchProfileName(), STATE.searchState.session_id)">PDF</button>
+        </div>
+      </div>
+      </div>
+    </div>
+
+    <div id="cacheNotice"></div>
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title" id="resultsTitle">Hasil Produk Kompetitor</div>
+        <div style="display:flex;gap:10px;align-items:center;" id="resultsToolbar">
+          <input type="text" id="tblQuickSearch" placeholder="Cari di dalam tabel..." style="width:220px;" />
+          <select id="tblSortBy" style="width:170px;">
+            <option value="last_updated_at">Urutkan: Terbaru</option>
+            <option value="price">Urutkan: Harga</option>
+            <option value="name">Urutkan: Nama Produk</option>
+            <option value="tkdn">Urutkan: TKDN</option>
+          </select>
+        </div>
+      </div>
+      <div id="searchResultsWrap"></div>
+    </div>
+  `;
+
+  document.getElementById("btnStartScrape").addEventListener("click", async () => {
+    const mode = STATE.searchState.mode;
+    const filters = {
+      min_price: parseDots(document.getElementById("fltMinPrice").value),
+      max_price: parseDots(document.getElementById("fltMaxPrice").value),
+      brand: document.getElementById("fltBrand").value.trim(),
+      provider: document.getElementById("fltProvider").value.trim(),
+      province: document.getElementById("fltProvince").value.trim(),
+      min_tkdn: document.getElementById("fltTkdn").value ? Number(document.getElementById("fltTkdn").value) : null,
+      max_pages: Number(document.getElementById("fltMaxPages").value || 6),
+      match_mode: document.getElementById("srchMatchMode").value,
+      only_branded: document.getElementById("fltBranded").checked,
+    };
+    const body = { mode, filters };
+    if (mode === "category") {
+      body.profile_id = Number(document.getElementById("srchProfileId").value);
+    } else {
+      body.keyword = document.getElementById("srchKeyword").value.trim();
+      if (!body.keyword) return showToast("Masukkan kata kunci pencarian terlebih dahulu", "error");
+    }
+    STATE.searchState.lastBody = body;
+    STATE.searchState.qAll = "";
+    await startCompetitorSearch(body);
+  });
+
+  document.getElementById("btnLocalAll").addEventListener("click", () => {
+    const kw = document.getElementById("srchKeyword").value.trim();
+    if (!kw) return showToast("Masukkan kata kunci, NIE, atau kata di spesifikasi terlebih dahulu", "error");
+    clearCacheNotice();
+    STATE.searchState.qAll = kw;
+    STATE.searchState.session_id = "";
+    STATE.searchState.page = 1;
+    loadSearchResults();
+  });
+  document.getElementById("srchProfileId").addEventListener("change", clearCacheNotice);
+  document.getElementById("srchKeyword").addEventListener("input", clearCacheNotice);
+
+  document.getElementById("btnFilterExisting").addEventListener("click", () => {
+    STATE.searchState.page = 1;
+    STATE.searchState.session_id = "";
+    loadSearchResults();
+  });
+
+  apiGet("/api/settings").then((st) => {
+    const cb = document.getElementById("fltBranded");
+    if (cb && st.scrape_only_branded) {
+      cb.checked = true;
+      loadSearchResults();
+    }
+  }).catch(() => {});
+  ["fltPdn", "fltImport", "fltVerified", "fltBranded"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", () => {
+      STATE.searchState.page = 1;
+      loadSearchResults();
+    });
+  });
+
+  document.getElementById("btnResetSearch").addEventListener("click", () => {
+    ["fltPdn", "fltImport", "fltVerified", "fltBranded"].forEach((id) => (document.getElementById(id).checked = false));
+    STATE.searchState.qAll = "";
+    ["srchKeyword", "fltMinPrice", "fltMaxPrice", "fltBrand", "fltProvider", "fltProvince", "fltTkdn", "tblQuickSearch"]
+      .forEach((id) => (document.getElementById(id).value = ""));
+    document.getElementById("fltSpecStatus").value = "";
+    STATE.searchState.session_id = "";
+    STATE.searchState.page = 1;
+    loadSearchResults();
+  });
+
+  document.getElementById("tblQuickSearch").addEventListener("input", () => {
+    STATE.searchState.page = 1;
+    loadSearchResults();
+  });
+  document.getElementById("tblSortBy").addEventListener("change", () => {
+    STATE.searchState.sort_by = document.getElementById("tblSortBy").value;
+    STATE.searchState.sort_dir = STATE.searchState.sort_by === "price" ? "asc" : "desc";
+    loadSearchResults();
+  });
+
+  document.getElementById("btnTenderMatch").addEventListener("click", runTenderMatch);
+
+  // pengecualian global (disimpan di pengaturan aplikasi)
+  apiGet("/api/settings").then((st) => {
+    const el = document.getElementById("globalExclude");
+    if (el) el.value = st.exclude_keywords || "";
+  }).catch(() => {});
+  document.getElementById("btnSaveExclude").addEventListener("click", async () => {
+    const val = document.getElementById("globalExclude").value.trim();
+    try {
+      await apiPut("/api/settings", { exclude_keywords: val });
+      showToast(val ? "Pengecualian global disimpan" : "Pengecualian global dimatikan", "success");
+      STATE.searchState.page = 1;
+      if (STATE.searchState.mode !== "tender") loadSearchResults();
+      else showToast("Jalankan ulang Tender Spec Matcher untuk memakai pengecualian ini", "success");
+    } catch (e) {
+      showToast(e.message, "error");
+    }
+  });
+
+  // kategori Tender Spec Matcher <-> Category Search saling mengikuti
+  const tmSel = document.getElementById("tmProfile");
+  const csSel = document.getElementById("srchProfileId");
+  const setCsByName = (name) => {
+    const opt = [...csSel.options].find((o) => o.dataset.name === name);
+    if (opt) csSel.value = opt.value;
+  };
+  tmSel.addEventListener("change", () => {
+    if (!tmSel.value) return;                       // "Semua Kategori" tidak punya padanan di Category Search
+    setCsByName(tmSel.value);
+    STATE.searchState.profileName = tmSel.value;
+    STATE.searchState.profileDirty = true;
+    clearCacheNotice();
+  });
+  csSel.addEventListener("change", () => {
+    const name = csSel.selectedOptions[0]?.dataset.name || "";
+    if (!name) return;
+    tmSel.value = name;
+    STATE.searchState.profileName = name;
+  });
+  if (STATE.searchState.profileName) {              // pertahankan pilihan terakhir saat pindah halaman
+    tmSel.value = STATE.searchState.profileName;
+    setCsByName(STATE.searchState.profileName);
+  }
+  const pc = STATE.searchState.pendingCache;
+  if (pc) {
+    STATE.searchState.pendingCache = null;
+    switchSearchMode("category");
+    document.getElementById("srchProfileId").value = String(pc.profileId);
+    STATE.searchState.session_id = "";
+    STATE.searchState.page = 1;
+    STATE.searchState.lastBody = pc.body;
+    showCacheNotice(pc.task);
+  }
+  await loadSearchResults();
+}
+
+function highlightTerms(text, terms) {
+  let out = esc(text || "");
+  for (const t of terms || []) {
+    if (!t) continue;
+    const safe = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`(${safe})`, "gi"), '<mark style="background:#FEF08A;padding:0 2px;border-radius:3px;">$1</mark>');
   }
   return out;
 }
-function bandIdx(harga, edges) {
-  var m = harga / 1e6, i = 0;
-  while (i < edges.length && m >= edges[i]) i++;
-  return i;
-}
-function parseEdges(txt) {
-  var a = String(txt).split(/[,;\s]+/).map(function (x) { return Number(String(x).replace(',', '.')); }).filter(function (x) { return x > 0 && isFinite(x); });
-  a = uniq(a).sort(function (x, y) { return x - y; });
-  return a.length ? a.slice(0, 10) : null;
-}
-function ramp(i, n) { return 'var(--b' + Math.min(7, Math.round(n <= 1 ? 3 : i * 7 / (n - 1))) + ')'; }
-function tgl(iso) { try { return new Date(iso).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return ''; } }
-function banyak(a, n) { n = n || 3; return a.length > n ? a.slice(0, n).join(', ') + ' +' + (a.length - n) : a.join(', '); }
-function angka(v, min, max, def) { var x = Number(v); if (!isFinite(x)) return def; return Math.min(max, Math.max(min, x)); }
 
-/* ---------------- state ---------------- */
-var FK = ['prov', 'rs', 'ruang', 'produk'];                    // dimensi filter (sama dengan nama kolom baris data)
-var DDJ = { prov: 'Provinsi', rs: 'Satuan kerja / RS', ruang: 'Ruangan', produk: 'Produk' };
-var INT = false, SESI = null, TOKEN = null, META = null, CAKUPAN = null;
-var S = {
-  jenis: 'Alat Kesehatan', prov: [], rs: [], ruang: [], produk: [], q: '', gap: false, urut: 'rs',
-  edges: CFG.batasHargaAwal.slice(), manual: CFG.batasHargaAwal.slice(), manualSet: false, gmode: 'auto', gcatatan: '', ukur: 'usulan', pajak: 'pajak', tab: 'produk', buka: null, khusus: {}, band: null,
-  st: '', tol: 10, tinggi: 60, minrs: 3, ps: 'indeks', qk: '', hal: '', pres: false, jb: '', banding: [], lihatBanding: false
-};
-var SH = { jenis: [], prov: [], rs: [], ruang: [], produk: [] };   // cakupan yang sedang disusun di dialog Bagikan
-var DATA = [], PRODUK = [], PETA = {}, REV = null, ADA_JENIS = [];
-var PROD_BY = {}, KOR = {}, KEL = {};   // produk kami menurut nama; koreksi per usulan; pengelompokan keluarga manual
-var posisiDaftar = 0;
-var tampil = { produk: 60, data: 200, peluang: 60 };
-var TANPA = '(BUKAN PRODUK KAMI)';        // penanda di Peta_Banding: produk baku ini tidak ada padanannya
-var BATAS_BANDING = 2, lainBuka = {};   // perbandingan produk sendiri: tampil 2, sisanya lewat tombol Lainnya
-var BG_TIPE = 'link';                      // tipe Bagikan: 'link' atau 'xls'
-
-function enc(s) { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
-function dec(s) { var b = s.replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '='; return decodeURIComponent(escape(atob(b))); }
-function simpanHash() {
-  var o = {
-    j: S.jenis, p: S.prov, s: S.rs, r: S.ruang, pr: S.produk, q: S.q, g: S.gap ? 1 : 0, u: S.urut, e: S.manual, gm: S.gmode, k: S.ukur, x: S.pajak,
-    t: S.tab, b: S.buka, kh: S.khusus, st: S.st, tl: S.tol, tg: S.tinggi, mr: S.minrs, hl: S.hal, pm: S.pres ? 1 : 0, jb: S.jb, bd: S.banding, lb: S.lihatBanding ? 1 : 0
-  };
-  var parts = [];
-  if (TOKEN) parts.push('t=' + TOKEN);
-  parts.push('s=' + enc(JSON.stringify(o)));
-  try { history.replaceState(null, '', '#' + parts.join('&')); } catch (e) { /* abaikan */ }
-}
-function bacaHash() {
-  var h = location.hash.slice(1);
-  var t = h.match(/(?:^|&)t=(B[0-9a-f]{40})/);
-  if (t) TOKEN = t[1];
-  var m = h.match(/(?:^|&)s=([^&]+)/);
-  if (!m) return;
+async function runTenderMatch() {
+  const wrap = document.getElementById("searchResultsWrap");
+  const prof = document.getElementById("tmProfile").value;
+  const notes = document.getElementById("tmSpecNotes").value.trim();
+  const targetPrice = parseDots(document.getElementById("tmTargetPrice").value);
+  if (!notes && targetPrice === null) {
+    return showToast("Isi Catatan Spesifikasi Kunci atau Target Harga terlebih dahulu", "error");
+  }
+  const internalOffer = parseDots(document.getElementById("tmInternalOffer").value);
+  const tmTkdnRaw = document.getElementById("tmMinTkdn").value.trim();
+  const tmMinTkdn = tmTkdnRaw !== "" && !isNaN(Number(tmTkdnRaw)) ? Number(tmTkdnRaw) : null;
+  document.getElementById("resultsTitle").textContent = "Hasil Pencocokan Spesifikasi Tender";
+  wrap.innerHTML = `<div class="muted">Mencocokkan produk...</div>`;
   try {
-    var o = JSON.parse(dec(m[1]));
-    function arr(x) { return Array.isArray(x) ? x.map(String) : []; }
-    if (o.j) S.jenis = o.j;
-    S.prov = arr(o.p); S.rs = arr(o.s); S.ruang = arr(o.r); S.produk = arr(o.pr);
-    if (o.q) S.q = String(o.q);
-    S.gap = !!o.g;
-    if (o.u) S.urut = o.u;
-    if (o.e && o.e.length) {
-      var em = o.e.map(Number).filter(function (x) { return x > 0 && isFinite(x); });
-      if (em.length) { S.manual = em; S.manualSet = true; S.edges = em.slice(); }
-    }
-    S.gmode = (o.gm === 'auto' || o.gm === 'produk' || o.gm === 'manual') ? o.gm : (o.e && o.e.length ? 'manual' : 'auto');
-    if (o.k) S.ukur = o.k;
-    if (o.x) S.pajak = o.x;
-    if (o.t) S.tab = o.t;
-    if (o.hl) S.hal = String(o.hl);
-    S.pres = !!o.pm;
-    if (S.tab === 'halaman') S.tab = 'peluang';          // tautan lama: tab Halaman produk sudah digabung ke Peluang
-    if (o.jb) S.jb = String(o.jb);
-    S.banding = arr(o.bd).slice(0, 4); S.lihatBanding = !!o.lb;
-    if (o.b) S.buka = o.b;
-    if (o.kh) S.khusus = o.kh;
-    if (o.st) S.st = o.st;
-    S.tol = angka(o.tl, 0, 50, 10); S.tinggi = angka(o.tg, 10, 100, 60); S.minrs = angka(o.mr, 1, 100, 3);
-  } catch (e) { /* tautan rusak: pakai bawaan */ }
-}
-
-/* ---------------- API ---------------- */
-function api(aksi, isi) {
-  if (!CFG.apiUrl) return Promise.reject(new Error('apiUrl belum diisi di js/config.js'));
-  var body = Object.assign({ aksi: aksi }, isi || {});
-  return fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) })
-    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(function (j) {
-      if (!j.ok) { var e = new Error(j.pesan || 'Gagal'); e.kode = j.kode; throw e; }
-      return j;
-    });
-}
-function galatApi(e) {
-  if (e.kode === 'sesi') { SESI = null; sessionStorage.removeItem('rab_sesi'); tampilMasuk(e.message); return; }
-  banner(e.message);
-}
-function banner(t) { var b = $('#banner'); b.textContent = t; b.hidden = !t; }
-
-/* ---------------- normalisasi data ---------------- */
-function normData(j) {
-  var k = {};
-  j.kolom.forEach(function (n, i) { k[n] = i; });
-  return j.baris.map(function (r) {
-    var q = Number(r[k.qty]) || 0, h = Number(r[k.harga]) || 0, id = String(r[k.id] || '');
-    return {
-      id: id, kode: id.slice(0, 6).toUpperCase(), rs: r[k.rs], prov: r[k.prov], kab: r[k.kab], jenis: r[k.jenis], ruang: r[k.ruang],
-      sub: r[k.sub], produk: r[k.produk], asal: r[k.asal], qty: q, satuan: r[k.satuan], harga: h, total: q * h,
-      link: r[k.link], penyedia: r[k.penyedia], ket: r[k.ket], tab: r[k.tab], baris: r[k.baris]
+    const tmPayload = {
+      profile_name: prof,
+      spec_notes: notes,
+      target_price: targetPrice,
+      internal_offer: internalOffer,
+      label_pdn: document.getElementById("tmPdn").checked,
+      label_import: document.getElementById("tmImport").checked,
+      label_verified: document.getElementById("tmVerified").checked,
+      only_brand: document.getElementById("tmBranded").checked,
+      min_tkdn: tmMinTkdn,
     };
-  });
-}
-
-/* ---------------- pencocokan produk sendiri (hanya mode internal) ---------------- */
-var STOP = new Set(['elitech', 'dengan', 'with', 'set', 'unit', 'tipe', 'type', 'for', 'and', 'dan', 'the', 'of', 'logo', 'medical', 'untuk', 'pro']);
-var SIN = { pasien: 'patient', infus: 'infusion', infuse: 'infusion', timbangan: 'scale', bayi: 'baby', anestesi: 'anesthesia', anesthesi: 'anesthesia', mesin: 'machine', lampu: 'lamp', operasi: 'operating', meja: 'table', jantung: 'cardiac' };
-function toks(s) {   // "3 channel", "3ch", "3 kanal" menjadi token ch3 supaya ECG 1 channel tidak sama dengan ECG 3 channel
-  var t = String(s).toLowerCase().replace(/(\d+)\s*-?\s*(channels?|chanel|ch|kanal|saluran|lead)\b/g, ' ch$1 ');
-  return uniq(t.replace(/[^a-z0-9]+/g, ' ').split(' ').filter(function (w) { return w.length >= 3 && !STOP.has(w); }).map(function (w) { return SIN[w] || w; }));
-}
-function tokCh(a) { return a.filter(function (w) { return /^ch\d+$/.test(w); })[0] || ''; }
-function aktif(p) { return !p.status || p.status === 'ACTIVE'; }
-function labelStatus(p) { return aktif(p) ? '' : ' (' + p.status.toLowerCase().replace(/_/g, ' ') + ')'; }
-function hargaSendiri(p) { return S.pajak === 'pajak' ? (p.pajak || p.dpp) : (p.dpp || p.pajak); }
-var cacheMatch = {};
-function otomatis(namaBaku) {
-  if (cacheMatch[namaBaku]) return cacheMatch[namaBaku];
-  var t = toks(namaBaku), out = [];
-  if (t.length) {
-    var perlu = Math.max(1, Math.ceil(t.length * 0.67)), chB = tokCh(t);
-    PRODUK.forEach(function (p) {
-      if (CFG.kategoriDiabaikan.indexOf(p.kat) >= 0 || !aktif(p) || (!p.pajak && !p.dpp)) return;
-      var pt = p._t || (p._t = toks(p.nama)), set = new Set(pt), hit = 0, chP = tokCh(pt);
-      if (chB && chP && chB !== chP) return;   // jumlah channel berbeda = produk berbeda
-      t.forEach(function (w) { if (set.has(w)) hit++; });
-      if (hit >= perlu) out.push({ p: p, skor: hit / t.length - (pt.length - hit) * 0.01 });
-    });
-    out.sort(function (a, b) { return b.skor - a.skor; });
-  }
-  return cacheMatch[namaBaku] = out.map(function (x) { return x.p; });
-}
-function cocok(namaBaku) {  // -> {daftar, manual}
-  var man = PETA[namaBaku];
-  if (man && man.length) {
-    var by = {};
-    PRODUK.forEach(function (p) { by[p.nama] = p; });
-    return { daftar: man.map(function (n) { return by[n]; }).filter(Boolean), manual: true };
-  }
-  return { daftar: otomatis(namaBaku), manual: false };
-}
-function bangunRev() {      // produk sendiri -> daftar produk baku yang cocok
-  REV = {};
-  uniq(DATA.filter(function (r) { return r.jenis === 'Alat Kesehatan'; }).map(function (r) { return r.produk; })).forEach(function (b) {
-    cocok(b).daftar.forEach(function (p) { (REV[p.nama] || (REV[p.nama] = [])).push(b); });
-  });
-}
-function simpanPeta(baku, list) {
-  if (list.length) PETA[baku] = list; else delete PETA[baku];
-  REV = null;
-  render();
-  api('peta_simpan', { sesi: SESI, baku: baku, daftar: list }).catch(function (e) {
-    if (e.kode === 'sesi') galatApi(e); else banner('Pemetaan belum tersimpan di Sheet: ' + e.message);
-  });
-}
-
-/* ---------------- olah data ---------------- */
-function lolos(r, abaikan) {
-  if (r.jenis !== S.jenis) return false;
-  for (var i = 0; i < FK.length; i++) {
-    var k = FK[i];
-    if (k !== abaikan && S[k].length && S[k].indexOf(r[k]) < 0) return false;
-  }
-  return true;
-}
-function baris() {
-  var q = S.q.trim().toLowerCase();
-  return DATA.filter(function (r) {
-    if (!lolos(r)) return false;
-    return !q || (r.produk + ' ' + r.asal + ' ' + r.rs).toLowerCase().indexOf(q) >= 0;
-  });
-}
-function edgesUntuk(nama) { return S.khusus[nama] || S.edges; }
-
-/* ---------------- golongan harga dinamis ---------------- */
-var MANTISA = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10];
-function bulatJt(x) {                      // pembulatan enak dibaca (juta rupiah): 7,3 -> 7,5; 48 -> 50; 0,43 -> 0,4
-  if (!(x > 0)) return 0;
-  var m = Math.pow(10, Math.floor(Math.log10(x))), best = m, d = Infinity;
-  MANTISA.forEach(function (c) { var dd = Math.abs(Math.log(x / (c * m))); if (dd < d) { d = dd; best = c * m; } });
-  return Number(best.toPrecision(6));
-}
-function kuantil(a, q) {                   // a sudah terurut
-  var pos = (a.length - 1) * q, lo = Math.floor(pos), hi = Math.ceil(pos);
-  return a[lo] + (a[hi] - a[lo]) * (pos - lo);
-}
-function edgesOtomatis(hargaList) {        // hargaList dalam rupiah -> batas dalam juta, mengikuti sebaran data
-  var a = hargaList.filter(function (h) { return h > 0; }).map(function (h) { return h / 1e6; }).sort(function (x, y) { return x - y; });
-  if (a.length < 4 || a[0] === a[a.length - 1]) return null;
-  var n = Math.min(7, Math.max(3, Math.round(Math.sqrt(a.length)))), e = [];
-  for (var i = 1; i < n; i++) e.push(bulatJt(kuantil(a, i / n)));
-  e = uniq(e).filter(function (x) { return x > a[0] && x <= a[a.length - 1]; }).sort(function (x, y) { return x - y; });
-  return e.length ? e : null;
-}
-function edgesProduk() {                   // batas = harga produk kami (yang cocok dengan produk terpilih, atau semua bila tidak memilih)
-  var pakai = [];
-  S.produk.forEach(function (b) { cocok(b).daftar.forEach(function (p) { pakai.push(p); }); });
-  if (!pakai.length) {
-    pakai = PRODUK.filter(function (p) { return CFG.kategoriDiabaikan.indexOf(p.kat) < 0 && (!p.status || p.status === 'ACTIVE'); });
-  }
-  var h = uniq(pakai.map(function (p) { return Math.round(hargaSendiri(p) / 1e3) / 1e3; }).filter(function (x) { return x > 0; })).sort(function (x, y) { return x - y; });
-  if (!h.length) return null;
-  if (h.length <= 8) return h;
-  var e = [];
-  for (var i = 1; i < 8; i++) e.push(bulatJt(kuantil(h, i / 8)));
-  return uniq(e).sort(function (x, y) { return x - y; });
-}
-function hitungEdges(rows) {               // menetapkan S.edges (yang dipakai semua tampilan dan ekspor)
-  var e = null, mode = S.gmode;
-  S.gcatatan = '';
-  if (mode === 'manual') e = S.manual;
-  else {
-    if (mode === 'produk') {
-      if (punyaKatalog()) {
-        e = edgesProduk();
-        if (e) S.gcatatan = 'Batas = harga produk kami' + (S.produk.length ? ' yang cocok dengan produk terpilih' : ' (semua produk aktif)') + (S.pajak === 'pajak' ? ', termasuk pajak.' : ', sebelum pajak.');
-        else S.gcatatan = 'Belum ada harga produk kami yang cocok. Memakai golongan otomatis.';
-      } else S.gcatatan = 'Harga produk kami hanya tersedia di mode internal untuk alat kesehatan. Memakai golongan otomatis.';
-    }
-    if (!e) {
-      e = edgesOtomatis(rows.map(function (r) { return r.harga; }));
-      if (e) { if (mode === 'auto') S.gcatatan = 'Batas dihitung dari sebaran harga data yang sedang tampil (ikut berubah saat filter atau produk berubah).'; }
-      else { e = S.manual; S.gcatatan += (S.gcatatan ? ' ' : '') + 'Data terlalu sedikit atau seragam untuk dikelompokkan otomatis. Memakai batas manual.'; }
-    }
-  }
-  S.edges = e && e.length ? e : CFG.batasHargaAwal.slice();
-}
-function agregat(rows) {
-  var g = {};
-  rows.forEach(function (r) {
-    var a = g[r.produk] || (g[r.produk] = { nama: r.produk, rows: [], rs: new Set(), qty: 0, nilai: 0, hg: [] });
-    a.rows.push(r); a.rs.add(r.rs); a.qty += r.qty; a.nilai += r.total; if (r.harga > 0) a.hg.push(r.harga);
-  });
-  return Object.keys(g).map(function (k) {
-    var a = g[k], e = edgesUntuk(a.nama);
-    a.edges = e;
-    a.band = []; for (var i = 0; i <= e.length; i++) a.band.push(0);
-    a.rows.forEach(function (r) { if (r.harga > 0) a.band[bandIdx(r.harga, e)] += S.ukur === 'unit' ? r.qty : 1; });
-    a.min = a.hg.length ? Math.min.apply(null, a.hg) : 0;
-    a.max = a.hg.length ? Math.max.apply(null, a.hg) : 0;
-    a.med = median(a.hg);
-    return a;
-  });
-}
-function urutkan(list) {
-  var k = S.urut;
-  list.sort(function (a, b) {
-    if (k === 'nama') return a.nama.localeCompare(b.nama);
-    if (k === 'punya') return ((b.n || 0) > 0) - ((a.n || 0) > 0) || (b.n || 0) - (a.n || 0) || b.rs.size - a.rs.size || b.rows.length - a.rows.length;
-    if (k === 'qty') return b.qty - a.qty;
-    if (k === 'med') return b.med - a.med;
-    if (k === 'nilai') return b.nilai - a.nilai;
-    return b.rs.size - a.rs.size || b.rows.length - a.rows.length;
-  });
-  return list;
-}
-function urlRab(r) { return r && r.id && String(r.id).length >= 20 ? 'https://drive.google.com/open?id=' + encodeURIComponent(r.id) : ''; }
-function sumberHtml(r) {
-  var kode = 'RAB ' + esc(r.kode), u = urlRab(r), pos = esc((r.tab ? 'tab ' + r.tab : '') + (r.baris ? ', baris ' + r.baris : ''));
-  var k = u
-    ? '<a class="kode tombol-rab" target="_blank" rel="noopener" href="' + esc(u) + '" title="Buka file RAB asli di Google Drive (perlu izin akses ke file itu)">' + kode + ' <span class="ikon" aria-hidden="true">\u2197</span></a>'
-    : '<span class="kode tombol-rab nonaktif" aria-disabled="true" title="Kode file RAB. Tautan ke file belum tersedia">' + kode + '</span>';
-  return k + '<div class="kecil" title="Posisi data di dalam file RAB">' + pos + '</div>';
-}
-function daftarLink(t) { return String(t || '').match(/https?:\/\/.*?(?=https?:\/\/|\s|$)/g) || []; }
-function namaDariUrl(u) {
-  var m = String(u).match(/katalog\.inaproc\.id\/([^\/?#]+)/i);
-  return m ? m[1].replace(/-/g, ' ').replace(/\b\w/g, function (x) { return x.toUpperCase(); }) : String(u).replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
-}
-function slugProduk(u) {                       // nama produk dari tautan e-katalog: katalog.inaproc.id/<penyedia>/<produk>
-  var m = String(u).match(/katalog\.inaproc\.id\/[^\/?#]+\/([^\/?#]+)/i), t = '';
-  if (!m) return '';
-  try { t = decodeURIComponent(m[1]); } catch (e) { t = m[1]; }
-  return t.replace(/-/g, ' ').replace(/\b\w/g, function (x) { return x.toUpperCase(); });
-}
-function slugPenyedia(u) { var m = String(u).match(/katalog\.inaproc\.id\/([^\/?#]+)/i); return m ? m[1].toLowerCase() : ''; }
-function acuanItem(u, label, judul, sub) {          // satu tautan acuan: klik = pratinjau di samping, Ctrl+klik = tab baru
-  return '<span class="acuan"><a class="pv" href="' + esc(u) + '" target="_blank" rel="noopener" data-pv="' + esc(u) + '" data-pvj="' + esc(judul || label) +
-    '" title="Klik: buka di jendela samping (dipakai ulang untuk tautan berikutnya). Ctrl+klik: tab baru. Shift+klik: tampilkan di halaman (hanya jika situsnya mengizinkan). ' + esc(u) + '">' + esc(label) + '</a>' +
-    '<a class="pv-luar" href="' + esc(u) + '" target="_blank" rel="noopener" title="Buka di tab baru" aria-label="Buka di tab baru">\u2197</a></span>' +
-    (sub ? '<div class="kecil" title="Nama produk di tautan e-katalog">' + esc(sub) + '</div>' : '');
-}
-function acuanHtml(r) {                        // tautan = kolom Link (Q) di Data_Bersih, nama = kolom Penyedia (R)
-  var L = uniq(daftarLink(r.link));
-  if (!L.length) return esc(r.penyedia);
-  var konteks = r.rs + ((r.asal || r.produk) ? ' \u00b7 ' + (r.asal || r.produk) : '');
-  return L.map(function (u, i) {
-    var nm = i === 0 && r.penyedia ? r.penyedia : namaDariUrl(u), pr = slugProduk(u);
-    return acuanItem(u, nm, nm + ' \u2014 ' + konteks, pr && pr !== nm ? pr : '');
-  }).join('');
-}
-function penyediaHtml(r) { return acuanHtml(r); }
-
-/* ---------------- dropdown centang ---------------- */
-function ddBangun(host) {
-  var k = host.dataset.dd.split('.')[1], j = DDJ[k];
-  host.innerHTML = '<details class="dd"><summary><span>' + esc(j) + '</span><b data-info></b></summary><div class="dd-isi">' +
-    '<input type="search" data-ddcari placeholder="Cari…" aria-label="Cari ' + esc(j) + '">' +
-    '<div class="mini-aksi"><button type="button" class="tautan" data-ddsemua>Pilih yang tampil</button><button type="button" class="tautan" data-ddkosong>Kosongkan</button></div>' +
-    '<div class="daftar" data-list></div></div></details>';
-}
-function ddOpsi(sc, key) {
-  var st = sc === 'S' ? S : SH, m = {};
-  DATA.forEach(function (r) {
-    if (sc === 'S' ? r.jenis !== S.jenis : (!SH.jenis.length || SH.jenis.indexOf(r.jenis) < 0)) return;
-    var ok = true;
-    for (var i = 0; i < FK.length; i++) {
-      var k = FK[i];
-      if (k !== key && st[k].length && st[k].indexOf(r[k]) < 0) { ok = false; break; }
-    }
-    m[r[key]] = (m[r[key]] || 0) + (ok ? 1 : 0);
-  });
-  return Object.keys(m).sort(function (a, b) { return a.localeCompare(b); }).map(function (v) { return { v: v, n: m[v] }; });
-}
-function ddPerbarui(host) {
-  if (!host.firstChild) ddBangun(host);
-  var p = host.dataset.dd.split('.'), st = p[0] === 'S' ? S : SH, k = p[1], sel = st[k];
-  var cari = $('[data-ddcari]', host).value.trim().toLowerCase();
-  var vis = ddOpsi(p[0], k).filter(function (o) { return !cari || o.v.toLowerCase().indexOf(cari) >= 0; });
-  host._vis = vis.map(function (o) { return o.v; });
-  $('[data-list]', host).innerHTML = vis.length ? vis.map(function (o) {
-    return '<label title="' + esc(o.v + ' · ' + o.n + ' usulan') + '"><input type="checkbox" data-ddv="' + esc(o.v) + '"' + (sel.indexOf(o.v) >= 0 ? ' checked' : '') + '><span>' + esc(o.v) + '</span><span class="n">' + o.n + '</span></label>';
-  }).join('') : '<div class="kosong">Tidak ada yang cocok.</div>';
-  $('[data-info]', host).textContent = sel.length ? sel.length + ' dipilih' : 'Semua';
-}
-function ddUbah(host, fn) {
-  var p = host.dataset.dd.split('.');
-  fn(p[0] === 'S' ? S[p[1]] : SH[p[1]]);
-  if (p[0] === 'S') { S.buka = null; S.band = null; tampil.produk = 60; tampil.data = 200; tampil.peluang = 60; render(); } else renderBagikan();
-}
-
-/* ---------------- render: filter ---------------- */
-function renderFilter() {
-  var nAktif = FK.filter(function (k) { return S[k].length; }).length;
-  $('.filter-lipat > summary').textContent = 'Filter' + (nAktif ? ' (' + nAktif + ' aktif)' : '');
-  $$('#filter [data-dd]').forEach(ddPerbarui);
-  $('#edges').value = S.edges.join(', ');
-  $('#edges').classList.toggle('dinamis', S.gmode !== 'manual');
-  $$('input[name=gmode]').forEach(function (i) { i.checked = i.value === S.gmode; });
-  $('#gInfo').textContent = S.gmode === 'manual' ? 'Batas ditulis sendiri, dalam juta rupiah, dipisah koma.' : S.gcatatan;
-  $('#presetG').style.display = S.gmode === 'manual' ? '' : 'none';
-  $$('input[name=jenis]').forEach(function (i) {
-    i.checked = i.value === S.jenis;
-    i.closest('label').style.display = ADA_JENIS.indexOf(i.value) >= 0 ? '' : 'none';
-  });
-  $$('input[name=ukur]').forEach(function (i) { i.checked = i.value === S.ukur; });
-  $$('input[name=pajak]').forEach(function (i) { i.checked = i.value === S.pajak; });
-  $('#cari').value = S.q; $('#gap').checked = S.gap;
-  $('#lblGap').style.display = INT && S.jenis === 'Alat Kesehatan' && S.tab === 'produk' ? '' : 'none';
-  $('#lblUrut').style.display = S.tab === 'produk' ? '' : 'none';
-  var opP = $('#urut option[value=punya]');
-  if (opP) { opP.hidden = opP.disabled = !punyaKatalog(); if (opP.disabled && S.urut === 'punya') S.urut = 'rs'; }
-  $('#urut').value = S.urut;
-  $$('.tab button').forEach(function (b) { b.setAttribute('aria-selected', b.dataset.tab === S.tab ? 'true' : 'false'); });
-}
-
-/* ---------------- render: ringkasan ---------------- */
-function renderRingkas(rows) {
-  var rs = new Set(rows.map(function (r) { return r.rs; }));
-  var prov = new Set(rows.map(function (r) { return r.prov; }));
-  var prod = new Set(rows.map(function (r) { return r.produk; }));
-  var qty = rows.reduce(function (a, r) { return a + r.qty; }, 0);
-  var nilai = rows.reduce(function (a, r) { return a + r.total; }, 0);
-  function k(b, s) { return '<div><b>' + b + '</b><span>' + s + '</span></div>'; }
-  $('#ringkas').innerHTML = k(ni.format(rs.size), 'RS') + k(ni.format(prov.size), 'provinsi') + k(ni.format(prod.size), 'produk baku') +
-    k(ni.format(rows.length), 'usulan') + k(ni.format(qty), 'unit') + k(rp(nilai), 'total nilai');
-  var c = [S.jenis];
-  FK.forEach(function (key) { if (S[key].length) c.push(DDJ[key] + ': ' + banyak(S[key])); });
-  if (S.q) c.push('Cari: ' + S.q);
-  if (INT && S.gap && S.jenis === 'Alat Kesehatan' && S.tab === 'produk') c.push('Belum ada produk kami');
-  $('#chipAktif').innerHTML = c.map(function (x) { return '<span class="c">' + esc(x) + '</span>'; }).join('');
-}
-
-/* ---------------- render: tangga harga ---------------- */
-function tangga(a, besar, pinsData) {
-  var e = a.edges, n = a.band.length, mx = Math.max.apply(null, a.band.concat([1])), lab = bandLabels(e);
-  var html = '<div class="tangga' + (besar ? ' besar' : '') + '"' + (besar ? '' : ' aria-hidden="true"') + '>';
-  for (var i = 0; i < n; i++) {
-    var hgt = a.band[i] ? Math.max(8, Math.round(a.band[i] / mx * 100)) : 2;
-    var pins = '';
-    (pinsData || []).forEach(function (p) {
-      if (bandIdx(p.h, e) === i) {
-        var lo = i === 0 ? 0 : e[i - 1] * 1e6, hi = i === n - 1 ? Math.max(p.h, lo * 2) : e[i] * 1e6;
-        var pos = Math.min(94, Math.max(6, (p.h - lo) / Math.max(1, hi - lo) * 100));
-        pins += '<i class="pin" style="left:' + pos.toFixed(0) + '%" title="' + esc(p.nama + ' · ' + rpPenuh(p.h)) + '"></i>';
-      }
-    });
-    if (besar) {
-      html += '<button type="button" class="k' + (S.band === i ? ' dipilih' : '') + '" data-band="' + i + '" style="height:' + hgt + '%;background:' + ramp(i, n) + '" aria-label="' + esc(lab[i] + ': ' + a.band[i]) + '" title="' + esc('Golongan ' + lab[i] + ': ' + a.band[i] + (S.ukur === 'unit' ? ' unit' : ' usulan') + '. Klik untuk menyaring daftar di bawah.') + '"><span class="jml">' + (a.band[i] || '') + '</span>' + pins + '</button>';
-    } else {
-      html += '<div class="k" title="' + esc(lab[i] + ': ' + a.band[i]) + '" style="height:' + hgt + '%;background:' + ramp(i, n) + '">' + pins + '</div>';
-    }
-  }
-  html += '</div>';
-  if (besar) html += '<div class="label-tangga">' + lab.map(function (l) { return '<span>' + esc(l) + '</span>'; }).join('') + '</div>';
-  return html;
-}
-function pinsDari(namaBaku) {
-  return cocok(namaBaku).daftar.map(function (p) { return { nama: p.nama, h: hargaSendiri(p) }; }).filter(function (p) { return p.h > 0; });
-}
-function punyaKatalog() { return INT && S.jenis === 'Alat Kesehatan' && PRODUK.length > 0; }
-
-/* ---------------- render: tab produk ---------------- */
-function renderProduk(rows) {
-  var list = agregat(rows), pk = punyaKatalog();
-  list.forEach(function (a) { a.n = pk ? cocok(a.nama).daftar.length : 0; });
-  if (S.gap && pk) list = list.filter(function (a) { return a.n === 0; });
-  urutkan(list);
-  if (!list.length) { $('#panel').innerHTML = '<div class="kosong-besar"><b>Tidak ada produk yang cocok</b>Longgarkan filter atau kata pencarian.</div>'; return; }
-  var bagian = list.slice(0, tampil.produk);
-  var h = '<div class="kepala-produk"><span>Produk</span><span class="num">RS</span><span class="num">Unit</span><span class="k4">Harga min – tengah – maks</span><span class="k5">Sebaran per golongan harga' + (S.ukur === 'unit' ? ' (unit)' : '') + '</span></div>';
-  bagian.forEach(function (a) {
-    var terbuka = S.buka === a.nama;
-    h += '<details class="baris-produk" data-produk="' + esc(a.nama) + '"' + (terbuka ? ' open' : '') + '><summary>' +
-      '<div class="nama">' + esc(a.nama) + (a.n ? '<br><span class="lencana">' + a.n + ' produk kami</span>' : '') + '</div>' +
-      '<div class="num">' + a.rs.size + '</div><div class="num">' + ni.format(a.qty) + '</div>' +
-      '<div class="rentang">' + (a.min ? rp(a.min) + ' – ' + rp(a.max) + '<small>tengah ' + rp(a.med) + '</small>' : '-') + '</div>' +
-      '<div>' + tangga(a, false, pk ? pinsDari(a.nama) : []) + '</div></summary>' +
-      '<div class="detail" data-detail="1">' + (terbuka ? detail(a, pk) : '') + '</div></details>';
-  });
-  if (list.length > bagian.length) h += '<button type="button" class="btn lanjut" id="lanjutProduk">Tampilkan ' + Math.min(60, list.length - bagian.length) + ' lagi (sisa ' + (list.length - bagian.length) + ')</button>';
-  $('#panel').innerHTML = h;
-}
-function detail(a, pk) {
-  var rows = a.rows.slice().sort(function (x, y) { return y.harga - x.harga; });
-  var lab = bandLabels(a.edges);
-  var tampilRows = S.band === null ? rows : rows.filter(function (r) { return r.harga > 0 && bandIdx(r.harga, a.edges) === S.band; });
-  var c = pk ? cocok(a.nama) : { daftar: [], manual: false };
-  var pins = c.daftar.map(function (p) { return { nama: p.nama, h: hargaSendiri(p) }; }).filter(function (p) { return p.h > 0; });
-  var h = '<section><h3>Sebaran harga usulan' + (S.band !== null ? ' · golongan ' + esc(lab[S.band]) : '') + '</h3>' + tangga(a, true, pins) +
-    '<p class="bantu">Klik batang untuk menyaring daftar usulan di bawah' + (pins.length ? '. Penanda kuning = harga produk kami.' : '.') + '</p></section>';
-  h += '<section class="statistik"><div><b>' + a.rows.length + '</b>usulan</div><div><b>' + a.rs.size + '</b>RS</div><div><b>' + ni.format(a.qty) + '</b>unit</div>' +
-    '<div><b>' + rp(a.min) + '</b>harga terendah</div><div><b>' + rp(a.med) + '</b>harga tengah</div><div><b>' + rp(a.max) + '</b>harga tertinggi</div><div><b>' + rp(a.nilai) + '</b>total nilai</div></section>';
-  h += '<section class="khusus khusus-edit"><label>Golongan khusus produk ini (jt): <input type="text" data-khusus="' + esc(a.nama) + '" value="' + esc(S.khusus[a.nama] ? S.khusus[a.nama].join(', ') : '') + '" placeholder="' + esc(S.edges.join(', ')) + '"></label>' +
-    (S.khusus[a.nama] ? '<button type="button" class="tautan" data-hapus-khusus="' + esc(a.nama) + '">Pakai golongan umum</button>' : '') + '</section>';
-  if (INT && S.jenis === 'Alat Kesehatan') {
-    h += '<section><h3>Perbandingan dengan produk sendiri<span class="tag">' + (c.manual ? 'pilihan manual' : 'cocok otomatis') + '</span></h3>';
-    if (!PRODUK.length) h += '<p class="kosong-info">Daftar produk sendiri kosong.</p>';
-    else {
-      if (c.daftar.length) {
-        h += '<table class="banding"><thead><tr><th>Produk kami</th><th class="num">Harga</th><th>Golongan</th><th class="num">Usulan RS ≥ harga kami</th><th></th></tr></thead><tbody>';
-        var bukaLain = !!lainBuka[a.nama];
-        c.daftar.forEach(function (p, ip) {
-          if (ip >= BATAS_BANDING && !bukaLain) return;
-          var hs = hargaSendiri(p), n = a.rows.filter(function (r) { return r.harga >= hs; }).length, tot = a.rows.filter(function (r) { return r.harga > 0; }).length;
-          h += '<tr><td>' + (p.url ? '<a href="' + esc(p.url) + '" target="_blank" rel="noopener">' + esc(p.nama) + '</a>' : esc(p.nama)) + (p.status && p.status !== 'ACTIVE' ? '<span class="tag">' + esc(p.status.toLowerCase().replace('_', ' ')) + '</span>' : '') + '</td>' +
-            '<td class="num">' + rpPenuh(hs) + '</td><td>' + esc(bandLabels(a.edges)[bandIdx(hs, a.edges)]) + '</td>' +
-            '<td class="num">' + (tot ? n + ' dari ' + tot + ' (' + Math.round(n * 100 / tot) + '%)' : '-') + '</td>' +
-            '<td><button type="button" class="x" data-lepas="' + esc(p.nama) + '" aria-label="Lepas ' + esc(p.nama) + '">×</button></td></tr>';
-        });
-        h += '</tbody></table>';
-        if (c.daftar.length > BATAS_BANDING) h += '<button type="button" class="tautan lainnya" data-lainnya="' + esc(a.nama) + '" aria-expanded="' + bukaLain + '">' + (bukaLain ? 'Tampilkan ' + BATAS_BANDING + ' saja' : 'Lainnya (' + (c.daftar.length - BATAS_BANDING) + ')') + '</button>';
-        h += '<p class="bantu">Persentase tinggi berarti harga kami di bawah banyak anggaran usulan RS.</p>';
-      } else h += '<p class="kosong-info">' + (c.manual ? 'Ditandai bukan produk kami. Tidak dihitung di Peluang.' : 'Belum ada produk kami yang cocok. Pilih manual di bawah bila ada.') + '</p>';
-      h += '<div class="pilih-sendiri"><select data-tambah="' + esc(a.nama) + '" aria-label="Tambah produk sendiri"><option value="">Tambah produk sendiri…</option>' +
-        PRODUK.filter(function (p) { return CFG.kategoriDiabaikan.indexOf(p.kat) < 0; }).map(function (p) { return '<option value="' + esc(p.nama) + '">' + esc(p.nama + labelStatus(p)) + '</option>'; }).join('') + '</select>' +
-        (c.daftar.length ? '<button type="button" class="tautan" data-tanpa="' + esc(a.nama) + '">Bukan produk kami</button>' : '') +
-        (c.manual ? '<button type="button" class="tautan" data-auto="' + esc(a.nama) + '">Kembali ke otomatis</button>' : '') + '</div>' +
-        '<p class="bantu">Pilihan manual tersimpan di sheet Peta_Banding dan berlaku untuk semua.</p>';
-    }
-    h += '</section>';
-  }
-  h += '<section><h3>Daftar usulan (' + tampilRows.length + ')</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Provinsi</th><th>Ruangan</th><th class="num">Qty</th><th class="num">Harga satuan</th><th>Golongan</th><th>Penyedia acuan</th><th>Sumber RAB</th></tr></thead><tbody>' +
-    tampilRows.slice(0, 200).map(function (r) {
-      return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + '</div></td><td>' + esc(r.prov) + '</td><td>' + esc(r.ruang) + (r.sub ? '<div class="kecil">' + esc(r.sub) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + esc(r.harga > 0 ? bandLabels(a.edges)[bandIdx(r.harga, a.edges)] : '-') + '</td><td>' + penyediaHtml(r) + '</td><td>' + sumberHtml(r) + '</td></tr>';
-    }).join('') + '</tbody></table></div>' + (tampilRows.length > 200 ? '<p class="bantu">Menampilkan 200 pertama. Unduh Excel untuk semuanya.</p>' : '') + '</section>';
-  return h;
-}
-
-/* ---------------- render: tab ruangan ---------------- */
-function renderRuangan(rows) {
-  if (!rows.length) { $('#panel').innerHTML = '<div class="kosong-besar"><b>Tidak ada data</b>Longgarkan filter.</div>'; return; }
-  var g = {};
-  rows.forEach(function (r) { (g[r.ruang] || (g[r.ruang] = [])).push(r); });
-  var keys = Object.keys(g).sort(function (a, b) { return g[b].length - g[a].length; });
-  $('#panel').innerHTML = keys.map(function (k) {
-    var rs = g[k], rsSet = new Set(rs.map(function (r) { return r.rs; }));
-    var agg = urutkan(agregat(rs)).slice(0, 60);
-    return '<details class="ruang"><summary><b>' + esc(k) + '</b><span>' + rsSet.size + ' RS · ' + rs.length + ' usulan · ' + rp(rs.reduce(function (a, r) { return a + r.total; }, 0)) + '</span></summary><div class="dalam"><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk</th><th class="num">RS</th><th class="num">Unit</th><th class="num">Harga tengah</th><th class="num">Total nilai</th></tr></thead><tbody>' +
-      agg.map(function (a) { return '<tr><td>' + esc(a.nama) + '</td><td class="num">' + a.rs.size + '</td><td class="num">' + ni.format(a.qty) + '</td><td class="num">' + rp(a.med) + '</td><td class="num">' + rp(a.nilai) + '</td></tr>'; }).join('') +
-      '</tbody></table></div></div></details>';
-  }).join('');
-}
-
-/* ---------------- render: tab data ---------------- */
-function renderData(rows) {
-  if (!rows.length) { $('#panel').innerHTML = '<div class="kosong-besar"><b>Tidak ada data</b>Longgarkan filter.</div>'; return; }
-  var r2 = rows.slice().sort(function (a, b) { return a.prov.localeCompare(b.prov) || a.rs.localeCompare(b.rs) || a.ruang.localeCompare(b.ruang); });
-  var bagian = r2.slice(0, tampil.data);
-  $('#panel').innerHTML = '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Provinsi</th><th>RS</th><th>Ruangan</th><th>Produk</th><th class="num">Qty</th><th class="num">Harga satuan</th><th class="num">Total</th><th>Golongan</th><th>Sumber RAB</th></tr></thead><tbody>' +
-    bagian.map(function (r) {
-      return '<tr><td>' + esc(r.prov) + '</td><td>' + esc(r.rs) + '</td><td>' + esc(r.ruang) + '</td><td>' + esc(r.produk) + (r.asal && r.asal !== r.produk ? '<div class="kecil">' + esc(r.asal) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + ' ' + esc(r.satuan) + '</td><td class="num">' + rpPenuh(r.harga) + '</td><td class="num">' + rpPenuh(r.total) + '</td><td>' + esc(r.harga > 0 ? bandLabels(S.edges)[bandIdx(r.harga, S.edges)] : '-') + '</td><td>' + sumberHtml(r) + '</td></tr>';
-    }).join('') + '</tbody></table></div>' +
-    (r2.length > bagian.length ? '<button type="button" class="btn lanjut" id="lanjutData">Tampilkan ' + Math.min(200, r2.length - bagian.length) + ' lagi (sisa ' + (r2.length - bagian.length) + ')</button>' : '');
-}
-
-/* ---------------- peluang (hanya mode internal) ---------------- */
-var STATUS = { ada: 'Ada pasar', kecil: 'Pasar kecil', mahal: 'Anggaran di bawah harga kami', tidak: 'Tidak ada pasar' };
-var INDEKS = { tinggi: 'Tinggi', sedang: 'Sedang', rendah: 'Rendah', tidak: '–' };
-var INDEKS_PANJANG = { tinggi: 'Peluang tinggi', sedang: 'Peluang sedang', rendah: 'Peluang rendah', tidak: 'Belum ada usulan' };
-var PIL_INDEKS = { tinggi: 'ada', sedang: 'kecil', rendah: 'mahal', tidak: 'tidak' };   // memakai warna pil status yang sudah ada
-var BATAS_LIST = 2, BATAS_PERIKSA = 10, BATAS_KOREKSI = 5;
-
-function kunciR(r) { return r.id + '|' + r.tab + '|' + r.baris; }       // identitas satu usulan (sama dengan kunci di sheet Koreksi_Usulan)
-function kunciAuto(nama) {      // nama dasar: sebelum " + ", " WITH ", atau tanda kurung varian di ujung
-  var x = String(nama).toUpperCase().trim().split(/\s\+\s|\sWITH\s|\s\+$/)[0];
-  x = x.replace(/\s*\((?=WITH\b|\d)[^)]*\)?\s*$/, '').replace(/\s+/g, ' ').trim();
-  return x || String(nama).toUpperCase().trim();
-}
-function kunciKel(nama) { return KEL[nama] || kunciAuto(nama); }
-function kuantil(a, q) {
-  if (!a.length) return 0;
-  var s = a.slice().sort(function (x, y) { return x - y; }), i = (s.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
-  return s[lo] + (s[hi] - s[lo]) * (i - lo);
-}
-function bulat(v) { return Math.floor(v / 10000) * 10000; }
-function produkBerharga() {
-  return PRODUK.filter(function (p) { return CFG.kategoriDiabaikan.indexOf(p.kat) < 0 && hargaSendiri(p) > 0; });
-}
-function produkAktif() {        // yang ikut dihitung: produk aktif, ditambah yang dipilih sendiri
-  var pilih = {};
-  Object.keys(PETA).forEach(function (b) { PETA[b].forEach(function (n) { pilih[n] = 1; }); });
-  Object.keys(KOR).forEach(function (k) { if (KOR[k].s !== 'BUKAN') pilih[KOR[k].p] = 1; });
-  Object.keys(KEL).forEach(function (n) { pilih[n] = 1; });
-  return produkBerharga().filter(function (p) { return aktif(p) || pilih[p.nama]; });
-}
-function targetProduk(r, cb) {   // produk kami yang menjadi padanan satu usulan: koreksi operator lebih dulu, lalu pencocokan otomatis / pemetaan baku
-  var k = KOR[kunciR(r)];
-  if (k) return k.s === 'BUKAN' ? [] : (PROD_BY[k.p] ? [PROD_BY[k.p]] : []);
-  return cb[r.produk] || (cb[r.produk] = cocok(r.produk).daftar);
-}
-// jenis barang (untuk membandingkan produk sejenis); urutan penting: yang lebih khusus lebih dulu
-var JENIS_BARANG = [
-  [/^MEDICINE CUP|THERMAL PAPER|MOUTHPIECE/, 'Aksesori & habis pakai'],
-  [/CENTRAL MONITOR/, 'Central monitor'], [/PATIENT SIMULATOR|NIBP SIMULATOR|SPO2 SIMULATOR/, 'Simulator alat'],
-  [/PATIENT MONITOR/, 'Patient monitor'], [/PULSE OXIMETER|SPO2 MONITOR/, 'Pulse oximeter'],
-  [/SYRINGE PUMP/, 'Syringe pump'], [/INFUSION PUMP/, 'Infusion pump'],
-  [/INCUBATOR TRANSPORT/, 'Inkubator transport'], [/INCUBATOR/, 'Inkubator bayi'], [/PHOTOTHERAPY/, 'Fototerapi'],
-  [/WARMER/, 'Infant warmer'], [/RESUSCITATOR/, 'Infant resuscitator'],
-  [/HOLTER/, 'Holter'], [/ELECTROCARDIO|\bECG\b|\bEKG\b/, 'EKG'], [/ELECTROENCEPHALO|\bEEG\b/, 'EEG'],
-  [/\bUSG\b|ULTRASOUND/, 'USG'], [/DOPPLER/, 'Doppler'], [/FETAL MONITOR/, 'Fetal monitor / CTG'],
-  [/NEBULIZER/, 'Nebulizer'], [/SUCTION/, 'Suction'], [/OXYGEN CONCENTRATOR/, 'Oxygen concentrator'], [/DENTAL UNIT/, 'Dental unit'],
-  [/LAMPU OPERASI/, 'Lampu operasi'], [/LAMPU PERIKSA/, 'Lampu periksa'],
-  [/AIR STERILIZER/, 'Air sterilizer'], [/WATER STERILIZER/, 'Water sterilizer'], [/STERILI[SZ]/, 'Sterilisator'],
-  [/(TIMBANGAN|SCALE).*(BAYI|BABY)/, 'Timbangan bayi'], [/TIMBANGAN|SCALE/, 'Timbangan'],
-  [/THERMOMETER/, 'Termometer'], [/BLOOD PRESSURE|TENSI/, 'Tensimeter'], [/SPIROMETER/, 'Spirometer'], [/FILM VIEWER/, 'Film viewer']
-];
-function jenisBarang(nama) {
-  var x = String(nama).toUpperCase();
-  for (var i = 0; i < JENIS_BARANG.length; i++) if (JENIS_BARANG[i][0].test(x)) return JENIS_BARANG[i][1];
-  return 'Lainnya';
-}
-function peluang(rows) {         // -> daftar keluarga produk kami beserta hitungannya
-  var batas = 1 - S.tol / 100, fam = {}, urutan = [], cb = {};
-  produkAktif().forEach(function (p) {
-    var k = kunciKel(p.nama), f = fam[k];
-    if (!f) { f = fam[k] = { key: k, members: [], rows: [] }; urutan.push(k); }
-    f.members.push(p);
-  });
-  rows.forEach(function (r) {
-    if (r.jenis !== 'Alat Kesehatan' || !(r.harga > 0)) return;
-    var sudah = {};
-    targetProduk(r, cb).forEach(function (p) {
-      var k = kunciKel(p.nama), f = fam[k];
-      if (!f || sudah[k]) return;
-      sudah[k] = 1; f.rows.push(r);
-    });
-  });
-  return urutan.map(function (k) { return hitungKel(fam[k], batas); });
-}
-function hitungKel(f, batas) {
-  f.members.sort(function (a, b) { return hargaSendiri(a) - hargaSendiri(b) || a.nama.length - b.nama.length; });
-  var hs = f.members.map(hargaSendiri);
-  f.nama = f.members.reduce(function (m, p) { return p.nama.length < m.nama.length ? p : m; }).nama;    // nama internal terpendek = varian dasar
-  f.stok = f.members.reduce(function (a, p) { return a + (p.stok || 0); }, 0);
-  f.hmin = hs[0]; f.hmaks = hs[hs.length - 1]; f.lantai = f.hmin * batas;
-  f.varian = f.members.map(function (p, i) { return { p: p, hk: hs[i], rows: [], rs: new Set(), unit: 0 }; });
-  f.ok = []; f.bawah = []; f.all = f.rows;
-  f.rows.forEach(function (r) {   // tiap usulan dipasangkan ke varian termahal yang anggarannya masih cukup
-    var idx = -1;
-    for (var i = f.varian.length - 1; i >= 0; i--) if (r.harga >= f.varian[i].hk * batas) { idx = i; break; }
-    if (idx < 0) { f.bawah.push(r); return; }
-    var v = f.varian[idx]; v.rows.push(r); v.rs.add(r.rs); v.unit += r.qty; f.ok.push(r);
-  });
-  f.rsAll = new Set(f.all.map(function (r) { return r.rs; }));
-  f.rsOk = new Set(f.ok.map(function (r) { return r.rs; }));
-  var hg = f.all.map(function (r) { return r.harga; });
-  f.med = median(hg); f.p25 = kuantil(hg, 0.25); f.p75 = kuantil(hg, 0.75);
-  f.cakupan = f.all.length ? f.ok.length / f.all.length : 0;
-  f.unitOk = f.ok.reduce(function (a, r) { return a + r.qty; }, 0);
-  f.nilai = f.varian.reduce(function (a, v) { return a + v.unit * v.hk; }, 0);       // potensi: unit yang cukup x harga kami
-  f.jb = jenisBarang(f.nama);
-  f.kurang = f.all.length && f.med < f.lantai ? f.lantai - f.med : 0;
-  f.saran50 = f.all.length ? bulat(f.med) : 0;          // harga tertinggi yang masih menjangkau separuh usulan
-  var cum = 0, best = 0; f.saranMaks = 0;
-  f.all.slice().sort(function (a, b) { return b.harga - a.harga; }).forEach(function (r) {   // harga x unit yang cukup terbesar
-    cum += r.qty || 1;
-    var p = r.harga;
-    if (p * cum > best) { best = p * cum; f.saranMaks = bulat(p); }
-  });
-  f.status = !f.all.length ? 'tidak' : !f.ok.length ? 'mahal' : f.rsOk.size >= S.minrs ? 'ada' : 'kecil';
-  f.indeks = !f.all.length ? 'tidak' : (f.rsOk.size >= S.minrs && f.cakupan * 100 >= S.tinggi) ? 'tinggi' : (f.rsOk.size >= 1 && f.cakupan >= 0.3) ? 'sedang' : 'rendah';
-  return f;
-}
-function lainTombol(kunci, n, batas) {
-  if (n <= batas) return '';
-  var b = !!lainBuka[kunci];
-  return '<button type="button" class="tautan lainnya" data-lain="' + esc(kunci) + '" aria-expanded="' + b + '">' + (b ? 'Tampilkan ' + batas + ' saja' : 'Lainnya (' + (n - batas) + ')') + '</button>';
-}
-function lainBatas(kunci, batas) { return lainBuka[kunci] ? Infinity : batas; }
-function daftarProdukOpsi() {   // dlProduk: untuk mencari; dlSemua: untuk memasangkan (termasuk yang belum aktif)
-  function opsi(p) { return '<option value="' + esc(p.nama) + '">' + esc(labelStatus(p)) + '</option>'; }
-  return '<datalist id="dlProduk">' + produkAktif().map(opsi).join('') + '</datalist><datalist id="dlSemua">' + produkBerharga().map(opsi).join('') + '</datalist>';
-}
-var KOMP = {}, KOMP_ADA = false;                           // dikirim spy ke Sheet kompetitor (tab KOMPETITOR), dibaca lewat API
-var UN_KITA = CFG.usernameKita || 'pt-sinko-prima-alloy-kzwt';
-function pantauHtml(key) {
-  if (key === UN_KITA) return '<span class="pil s-ada">produk kami</span>';
-  var k = KOMP[key];
-  if (!k) return '<span class="pil s-tidak" title="Penyedia ini belum ada di daftar kompetitor spy">belum dipantau</span>';
-  var p = [k.diawasi ? '<span class="pil s-ada">diawasi</span>' : '<span class="pil s-tidak">tidak diawasi</span>'];
-  if (k.baru30) p.push('<span class="pil s-kecil" title="Produk baru dalam 30 hari terakhir">' + k.baru30 + ' produk baru</span>');
-  if (k.ubah30) p.push('<span class="pil s-mahal" title="Perubahan harga dalam 30 hari terakhir">' + k.ubah30 + ' harga berubah</span>');
-  if (k.kelas) p.push('<span class="kecil">' + esc(k.kelas) + (k.dasar ? ' · ' + esc(k.dasar) : '') + '</span>');
-  return p.join(' ');
-}
-function kompetitorHtml(rows) {   // produk & penyedia kompetitor yang paling sering dijadikan acuan harga oleh RS (kolom Link dan Penyedia di RAB); baris bisa dibuka untuk rincian
-  var P = {}, V = {}, nBaris = 0, nTanpa = 0;
-  function kunciUrl(u) { return String(u).replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase(); }
-  rows.forEach(function (r) {
-    if (r.jenis !== 'Alat Kesehatan') return;
-    nBaris++;
-    var L = uniq(daftarLink(r.link).filter(function (u) { return /^https?:\/\//i.test(u); }));
-    if (!L.length) { nTanpa++; return; }
-    var sudahV = {};
-    L.forEach(function (u, i) {
-      var kp = kunciUrl(u), kv = slugPenyedia(u) || kp.replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
-      var nmV = i === 0 && r.penyedia ? r.penyedia : namaDariUrl(u);
-      var p = P[kp] || (P[kp] = { key: kp, url: u, nama: slugProduk(u) || namaDariUrl(u), vendor: nmV, kv: kv, hg: [], rs: new Set(), qty: 0, nilai: 0, baku: {}, rows: [] });
-      p.hg.push(r.harga); p.rs.add(r.rs); p.qty += r.qty; p.nilai += r.total; p.rows.push(r);
-      var bk = r.produk || r.asal || '';
-      if (bk) p.baku[bk] = (p.baku[bk] || 0) + 1;
-      var v = V[kv] || (V[kv] = { key: kv, nama: nmV, hg: [], rs: new Set(), qty: 0, nilai: 0, prod: [] });
-      if (!sudahV[kv]) { sudahV[kv] = 1; v.hg.push(r.harga); v.rs.add(r.rs); v.qty += r.qty; v.nilai += r.total; }   // satu usulan dihitung sekali per penyedia
-      if (v.prod.indexOf(p) < 0) v.prod.push(p);
-    });
-  });
-  var urutP = function (a, b) { return b.hg.length - a.hg.length || b.rs.size - a.rs.size || b.qty - a.qty; };
-  var pk = Object.keys(P).map(function (k) { return P[k]; }).sort(urutP);
-  var vk = Object.keys(V).map(function (k) { return V[k]; }).sort(urutP);
-  var judul = '<h3 class="sub-judul">Produk kompetitor yang paling sering diacu RS</h3>';
-  if (!pk.length) return judul + '<p class="kosong-info">Tidak ada usulan alat kesehatan pada filter ini yang mencantumkan tautan produk acuan.</p>';
-  var med = function (o) { return median(o.hg.filter(function (x) { return x > 0; })); };
-  var panah = function (buka) { return buka ? '\u25BE ' : '\u25B8 '; };
-  var h = judul + '<p class="bantu">Dihitung dari tautan acuan e-katalog di RAB pada filter yang aktif: ' + ni.format(nBaris - nTanpa) + ' dari ' + ni.format(nBaris) + ' usulan alat kesehatan mencantumkan acuan. Satu usulan dihitung sekali per produk. Klik nama untuk melihat rinciannya. Harga tengah adalah anggaran RS yang mengacu ke produk itu, bukan daftar harga resmi penyedia.</p>';
-
-  // rincian produk: daftar usulan RS yang mengacu ke produk itu
-  function rincianProduk(o) {
-    var kk = 'kd:pl:' + o.key, bt = lainBatas(kk, 20);
-    var rs = o.rows.slice().sort(function (a, b) { return b.total - a.total; });
-    return '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Ruangan</th><th>Produk baku / nama asal</th><th class="num">Qty</th><th class="num">Harga satuan</th><th class="num">Total</th><th>Sumber RAB</th></tr></thead><tbody>' +
-      rs.slice(0, bt).map(function (r) {
-        return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.kab) + (r.prov ? ', ' + esc(r.prov) : '') + '</div></td><td>' + esc(r.ruang) + '</td><td>' + esc(r.produk) + (r.asal && r.asal !== r.produk ? '<div class="kecil">' + esc(r.asal) + '</div>' : '') + '</td><td class="num">' + ni.format(r.qty) + '</td><td class="num">' + rp(r.harga) + '</td><td class="num">' + rp(r.total) + '</td><td>' + sumberHtml(r) + '</td></tr>';
-      }).join('') + '</tbody></table></div>' + lainTombol(kk, rs.length, 20);
-  }
-  // rincian penyedia: semua produk penyedia itu yang disebut RS, beserta volumenya
-  function rincianPenyedia(v) {
-    var kk = 'kd:vl:' + v.key, bt = lainBatas(kk, 20);
-    var L = v.prod.slice().sort(urutP);
-    return '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk yang disebut</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Unit</th><th class="num">Harga tengah di RAB</th><th class="num">Total nilai</th><th>Paling sering untuk produk baku</th></tr></thead><tbody>' +
-      L.slice(0, bt).map(function (o) {
-        var bk = Object.keys(o.baku).sort(function (a, b) { return o.baku[b] - o.baku[a]; }).slice(0, 3).map(function (n) { return esc(n) + ' (' + o.baku[n] + ')'; }).join(', ');
-        return '<tr><td>' + acuanItem(o.url, o.nama, o.vendor + ' \u2014 ' + o.nama, '') + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + ni.format(o.qty) + '</td><td class="num">' + rp(med(o)) + '</td><td class="num">' + rp(o.nilai) + '</td><td>' + (bk || '\u2013') + '</td></tr>';
-      }).join('') + '</tbody></table></div>' + lainTombol(kk, L.length, 20);
-  }
-
-  var bp = lainBatas('komp:produk', 10);
-  h += '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk kompetitor</th><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Unit</th><th class="num">Harga tengah di RAB</th><th>Paling sering untuk produk baku</th></tr></thead><tbody>' +
-    pk.slice(0, bp).map(function (o) {
-      var kb = 'kd:p:' + o.key, buka = !!lainBuka[kb];
-      var bk = Object.keys(o.baku).sort(function (a, b) { return o.baku[b] - o.baku[a]; }).slice(0, 3).map(function (n) { return esc(n) + ' (' + o.baku[n] + ')'; }).join(', ');
-      return '<tr><td><button type="button" class="tautan" data-lain="' + esc(kb) + '" aria-expanded="' + buka + '" title="Lihat RS dan volume yang mengacu ke produk ini">' + panah(buka) + esc(o.nama) + '</button><div class="kecil">' + acuanItem(o.url, 'Buka di e-katalog', o.vendor + ' \u2014 ' + o.nama, '') + '</div></td><td>' + esc(o.vendor) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + ni.format(o.qty) + '</td><td class="num">' + rp(med(o)) + '</td><td>' + (bk || '\u2013') + '</td></tr>' +
-        (buka ? '<tr class="rinci"><td colspan="7" style="background:var(--panel)">' + rincianProduk(o) + '</td></tr>' : '');
-    }).join('') + '</tbody></table></div>' + lainTombol('komp:produk', pk.length, 10);
-
-  var bv = lainBatas('komp:penyedia', 10);
-  var infoButa = '';
-  if (KOMP_ADA) {
-    var teratas = vk.filter(function (v) { return v.key !== UN_KITA; }).slice(0, 25);
-    var buta = teratas.filter(function (v) { return !KOMP[v.key]; });
-    infoButa = '<p class="bantu"><b>' + buta.length + ' dari ' + teratas.length + ' penyedia teratas belum ada di daftar kompetitor spy</b>' +
-      (buta.length ? ': ' + buta.slice(0, 6).map(function (v) { return esc(v.nama); }).join(', ') + (buta.length > 6 ? ' dan lainnya' : '') : '') + '.</p>';
-  }
-  h += '<h3 class="sub-judul">Penyedia kompetitor yang paling sering diacu</h3><p class="bantu">Kode di bawah nama penyedia adalah bagian tautan e-katalog (katalog.inaproc.id/<i>kode</i>), bisa dipakai untuk memilih kompetitor yang dipantau.</p>' + infoButa + '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Penyedia</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Produk berbeda</th><th class="num">Unit</th><th class="num">Total nilai</th><th class="num">Harga tengah di RAB</th>' + (KOMP_ADA ? '<th>Pantauan spy</th>' : '') + '</tr></thead><tbody>' +
-    vk.slice(0, bv).map(function (v) {
-      var kb = 'kd:v:' + v.key, buka = !!lainBuka[kb];
-      return '<tr><td><button type="button" class="tautan" data-lain="' + esc(kb) + '" aria-expanded="' + buka + '" title="Lihat produk apa saja dari penyedia ini yang disebut RS, beserta volumenya">' + panah(buka) + esc(v.nama) + '</button><div class="kecil">' + esc(v.key) + '</div></td><td class="num">' + v.hg.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + v.prod.length + '</td><td class="num">' + ni.format(v.qty) + '</td><td class="num">' + rp(v.nilai) + '</td><td class="num">' + rp(med(v)) + '</td>' + (KOMP_ADA ? '<td>' + pantauHtml(v.key) + '</td>' : '') + '</tr>' +
-        (buka ? '<tr class="rinci"><td colspan="' + (KOMP_ADA ? 8 : 7) + '" style="background:var(--panel)">' + rincianPenyedia(v) + '</td></tr>' : '');
-    }).join('') + '</tbody></table></div>' + lainTombol('komp:penyedia', vk.length, 10);
-  return h;
-}
-function renderPeluang(rows) {
-  if (S.jenis !== 'Alat Kesehatan') {
-    $('#panel').innerHTML = '<div class="kosong-besar"><b>Peluang dihitung untuk alat kesehatan</b>Ganti jenis ke Alat kesehatan.</div>'; return;
-  }
-  if (['indeks', 'rs', 'nilai', 'nama'].indexOf(S.ps) < 0) S.ps = 'indeks';
-  var qk = S.qk.trim().toLowerCase();
-  var semua = peluang(rows);
-  var list = qk ? semua.filter(function (f) { return f.members.some(function (p) { return p.nama.toLowerCase().indexOf(qk) >= 0; }); }) : semua;
-  var jbAda = uniq(semua.map(function (f) { return f.jb; })).sort();
-  if (S.jb && jbAda.indexOf(S.jb) < 0) S.jb = '';
-  if (S.jb) list = list.filter(function (f) { return f.jb === S.jb; });
-  var dipilih = S.banding.map(function (k) { return semua.filter(function (f) { return f.key === k; })[0]; }).filter(Boolean);
-  S.banding = dipilih.map(function (f) { return f.key; });
-  if (dipilih.length < 2) S.lihatBanding = false;
-  var hit = { ada: 0, kecil: 0, mahal: 0, tidak: 0 };
-  list.forEach(function (x) { hit[x.status]++; });
-  var h = '<section class="par-peluang">' +
-    '<label>Cari produk kami<input type="text" id="cariKel" list="dlProduk" autocomplete="off" placeholder="mis. fox pro" value="' + esc(S.qk) + '"></label>' +
-    '<label>Jenis barang<select data-par="jb"><option value="">Semua jenis</option>' + jbAda.map(function (j) { return '<option' + (S.jb === j ? ' selected' : '') + '>' + esc(j) + '</option>'; }).join('') + '</select></label>' +
-    '<label>Toleransi harga (%)<input type="number" min="0" max="50" step="1" data-par="tol" value="' + S.tol + '"></label>' +
-    '<label>Minimal RS untuk "ada pasar"<input type="number" min="1" max="100" step="1" data-par="minrs" value="' + S.minrs + '"></label>' +
-    '<label>Usulan yang cukup untuk peluang tinggi (%)<input type="number" min="10" max="100" step="5" data-par="tinggi" value="' + S.tinggi + '"></label>' +
-    '<label>Urutkan<select data-par="ps"><option value="indeks"' + (S.ps === 'indeks' ? ' selected' : '') + '>Peluang tertinggi</option><option value="rs"' + (S.ps === 'rs' ? ' selected' : '') + '>Jumlah RS yang cukup</option><option value="nilai"' + (S.ps === 'nilai' ? ' selected' : '') + '>Potensi nilai terbesar</option><option value="nama"' + (S.ps === 'nama' ? ' selected' : '') + '>Nama A–Z</option></select></label></section>' + daftarProdukOpsi();
-  h += '<p class="cat-asumsi"><b>Cara membaca.</b> Produk kami dikelompokkan menjadi <b>keluarga</b>: nama dasar sama, bedanya aksesori (+ trolley, + UPS, + probe). Usulan RS dianggap <b>cukup</b> bila harga satuannya ≥ harga varian kami dikurangi toleransi, dan dipasangkan ke varian termahal yang masih cukup. <b>Peluang</b> adalah indeks dari bukti di data RAB (jumlah RS dan persentase usulan yang cukup), <b>bukan probabilitas menang</b>, karena data ini tidak memuat hasil tender. Data tidak memuat waktu, jadi "tren" di sini berarti posisi dan sebaran anggaran terhadap harga kami. Hanya produk aktif yang dicocokkan otomatis; produk lain ikut bila Anda memilihnya sendiri. Pencocokan yang keliru bisa dikoreksi di bagian "Periksa usulan". Filter provinsi, ruangan, RS di sebelah kiri ikut menentukan hasil.</p>';
-  h += '<div class="kartu-status">' + ['ada', 'kecil', 'mahal', 'tidak'].map(function (k) {
-    return '<button type="button" class="kartu s-' + k + (S.st === k ? ' dipilih' : '') + '" data-st="' + k + '"><b>' + hit[k] + '</b><span>' + STATUS[k] + '</span></button>';
-  }).join('') + '</div>';
-  var tl = S.st ? list.filter(function (x) { return x.status === S.st; }) : list;
-  var rank = { tinggi: 0, sedang: 1, rendah: 2, tidak: 3 };
-  tl.sort(function (a, b) {
-    if (S.ps === 'nama') return a.nama.localeCompare(b.nama);
-    if (S.ps === 'rs') return b.rsOk.size - a.rsOk.size || b.cakupan - a.cakupan;
-    if (S.ps === 'nilai') return b.nilai - a.nilai;
-    return rank[a.indeks] - rank[b.indeks] || b.rsOk.size - a.rsOk.size || b.cakupan - a.cakupan;
-  });
-  h += bandingHtml(dipilih);
-  if (!tl.length) h += '<div class="kosong-besar"><b>Tidak ada produk pada kelompok ini</b>Pilih kelompok lain, ubah pencarian, atau longgarkan filter.</div>';
-  else {
-    h += '<div class="kepala-peluang"><span>Keluarga produk kami</span><span class="num">Harga varian</span><span class="num">RS yang cukup</span><span class="num">Usulan yang cukup</span><span class="num">Median anggaran</span><span>Peluang</span><span>Status</span></div>';
-    var jbPilih = dipilih.length ? dipilih[0].jb : '';
-    tl.slice(0, tampil.peluang).forEach(function (x) {
-      var cek = S.banding.indexOf(x.key) >= 0, mati = !cek && (dipilih.length >= 4 || (jbPilih && x.jb !== jbPilih));
-      h += '<div class="baris-peluang' + (cek ? ' dipilih' : '') + '"><label class="pilih-banding" title="' + esc(mati ? (dipilih.length >= 4 ? 'Maksimal 4 produk.' : 'Hanya bisa membandingkan sesama ' + jbPilih + '.') : 'Pilih untuk dibandingkan') + '"><input type="checkbox" data-banding="' + esc(x.key) + '" aria-label="Bandingkan ' + esc(x.nama) + '"' + (cek ? ' checked' : '') + (mati ? ' disabled' : '') + '></label>' +
-        '<button type="button" class="isi-baris" data-halaman="' + esc(x.key) + '" title="Buka halaman produk">' +
-        '<span class="nama">' + esc(x.nama) + '<small>' + esc(x.jb) + ' · ' + x.members.length + ' varian · stok ' + ni.format(x.stok) + '</small></span>' +
-        '<span class="num">' + (x.hmin === x.hmaks ? rp(x.hmin) : rp(x.hmin) + ' – ' + rp(x.hmaks)) + '</span><span class="num">' + x.rsOk.size + ' / ' + x.rsAll.size + '</span><span class="num">' + x.ok.length + ' / ' + x.all.length + '</span>' +
-        '<span class="num">' + (x.all.length ? rp(x.med) : '–') + '</span><span><span class="pil s-' + PIL_INDEKS[x.indeks] + '" title="' + esc(INDEKS_PANJANG[x.indeks]) + '">' + INDEKS[x.indeks] + '</span></span><span><span class="pil s-' + x.status + '">' + STATUS[x.status] + '</span></span></button></div>';
-    });
-    if (tl.length > tampil.peluang) h += '<button type="button" class="btn lanjut" id="lanjutPeluang">Tampilkan ' + Math.min(60, tl.length - tampil.peluang) + ' lagi (sisa ' + (tl.length - tampil.peluang) + ')</button>';
-  }
-  h += kompetitorHtml(rows);
-  // permintaan yang belum punya produk kami (usulan yang tidak terhitung pada keluarga mana pun)
-  var cbg = {};
-  var gap = agregat(rows.filter(function (r) { return r.jenis === 'Alat Kesehatan' && !targetProduk(r, cbg).length; }))
-    .sort(function (a, b) { return b.nilai - a.nilai; });
-  if (gap.length) {
-    h += '<h3 class="sub-judul">Permintaan yang belum ada produk kami (' + gap.length + ', nilai terbesar dulu)</h3><p class="bantu">Bila sebenarnya kami punya produknya, pilih di kolom kanan lalu klik Pasangkan.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Produk baku</th><th class="num">RS</th><th class="num">Unit</th><th class="num">Harga tengah</th><th class="num">Total nilai</th><th>Produk kami</th></tr></thead><tbody>' +
-      gap.slice(0, lainBatas('gap:semua', 15)).map(function (a) {
-        return '<tr><td>' + esc(a.nama) + '</td><td class="num">' + a.rs.size + '</td><td class="num">' + ni.format(a.qty) + '</td><td class="num">' + rp(a.med) + '</td><td class="num">' + rp(a.nilai) + '</td>' +
-          '<td><div class="koreksi"><input type="text" list="dlSemua" autocomplete="off" data-pasang-in placeholder="Pilih produk…" aria-label="Produk kami untuk ' + esc(a.nama) + '"><button type="button" class="btn" data-pasang="' + esc(a.nama) + '">Pasangkan</button></div></td></tr>';
-      }).join('') + '</tbody></table></div>' + lainTombol('gap:semua', gap.length, 15);
-  }
-  h += koreksiTersimpanHtml();
-  $('#panel').innerHTML = h;
-}
-function bandingHtml(L) {       // perbandingan 2-4 keluarga produk sejenis
-  if (!L.length) return '<p class="bantu">Centang 2–4 produk sejenis untuk membandingkannya. Klik nama produk untuk membuka halamannya.</p>';
-  var h = '<div class="bar-banding"><span><b>' + L.length + '</b> ' + esc(L[0].jb) + ' dipilih' + (L.length < 2 ? ', pilih satu lagi' : '') + '</span>' +
-    '<button type="button" class="btn btn-utama" data-lihat-banding="1"' + (L.length < 2 ? ' disabled' : '') + '>' + (S.lihatBanding ? 'Tutup perbandingan' : 'Bandingkan') + '</button>' +
-    '<button type="button" class="tautan" data-kosong-banding="1">Kosongkan</button></div>';
-  if (!S.lihatBanding) return h;
-  var diperiksa = function (f) { return f.all.filter(function (r) { var k = KOR[kunciR(r)]; return k && k.s !== 'BUKAN'; }).length; };
-  var persen = function (a, b) { return b ? Math.round(100 * a / b) : 0; };
-  // [judul, teks, nilai untuk menandai yang terbaik (opsional)]
-  var ukuran = [
-    ['Harga kami', function (f) { return f.hmin === f.hmaks ? rp(f.hmin) : rp(f.hmin) + ' – ' + rp(f.hmaks); }],
-    ['Varian / stok', function (f) { return f.members.length + ' / ' + ni.format(f.stok); }],
-    ['Permintaan (RS / usulan)', function (f) { return f.rsAll.size + ' RS / ' + f.all.length; }, function (f) { return f.rsAll.size; }],
-    ['RS yang anggarannya cukup', function (f) { return f.rsOk.size + ' RS'; }, function (f) { return f.rsOk.size; }],
-    ['Kecocokan harga (usulan cukup)', function (f) { return f.all.length ? persen(f.ok.length, f.all.length) + '% (' + f.ok.length + ' dari ' + f.all.length + ')' : '–'; }, function (f) { return f.cakupan; }],
-    ['Median anggaran dibanding harga termurah', function (f) { return f.all.length ? persen(f.med, f.hmin) + '% (' + rp(f.med) + ')' : '–'; }, function (f) { return f.all.length ? f.med / f.hmin : 0; }],
-    ['Unit yang cukup', function (f) { return ni.format(f.unitOk); }, function (f) { return f.unitOk; }],
-    ['Potensi nilai', function (f) { return rp(f.nilai); }, function (f) { return f.nilai; }],
-    ['Usulan sudah diperiksa', function (f) { return diperiksa(f) + ' dari ' + f.all.length; }],
-    ['Peluang', function (f) { return INDEKS_PANJANG[f.indeks]; }]
-  ];
-  h += '<div class="tabel-bungkus"><table class="tabel tabel-banding"><thead><tr><th>Ukuran</th>' + L.map(function (f) { return '<th class="num"><button type="button" class="tautan" data-halaman="' + esc(f.key) + '">' + esc(f.nama) + '</button></th>'; }).join('') + '</tr></thead><tbody>';
-  ukuran.forEach(function (u) {
-    var v = u[2] ? L.map(u[2]) : null, mx = v ? Math.max.apply(null, v) : 0, beda = v && uniq(v).length > 1;
-    h += '<tr><td>' + u[0] + '</td>' + L.map(function (f, i) { return '<td class="num' + (beda && v[i] === mx ? ' terbaik' : '') + '">' + esc(u[1](f)) + '</td>'; }).join('') + '</tr>';
-  });
-  return h + '</tbody></table></div><p class="bantu">Angka berlatar hijau = tertinggi di baris itu. Produk sejenis bisa mencocokkan usulan RS yang sama, jadi potensi nilainya jangan dijumlahkan. Ini peluang dari RAB, bukan data penjualan.</p>';
-}
-function koreksiTersimpanHtml() {
-  var ks = Object.keys(KOR);
-  if (!ks.length) return '';
-  var idx = {};
-  DATA.forEach(function (r) { idx[kunciR(r)] = r; });
-  var lb = lainBatas('kor:semua', BATAS_KOREKSI);
-  var h = '<h3 class="sub-judul">Koreksi yang sudah dibuat (' + ks.length + ')</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Usulan</th><th>Hasil koreksi</th><th>Sumber RAB</th><th></th></tr></thead><tbody>';
-  ks.slice(0, lb).forEach(function (k) {
-    var r = idx[k], c = KOR[k];
-    h += '<tr><td>' + (r ? esc(r.rs) + '<div class="kecil">' + esc(r.asal || r.produk) + '</div>' : '<span class="kecil">(usulan tidak ada pada data ini)</span>') + '</td><td>' +
-      (c.s === 'BUKAN' ? 'Bukan produk kami' : c.s === 'VALID' ? 'Dinyatakan benar: ' + esc(c.p) : 'Dialihkan ke: ' + esc(c.p)) + '</td><td>' + (r ? sumberHtml(r) : '') + '</td>' +
-      '<td><button type="button" class="tautan" data-koreksi="HAPUS" data-kunci="' + esc(k) + '">Kembalikan otomatis</button></td></tr>';
-  });
-  return h + '</tbody></table></div>' + lainTombol('kor:semua', ks.length, BATAS_KOREKSI);
-}
-function bagianTambahKeluarga() {
-  return '<div class="aksi-internal"><div class="koreksi"><input type="text" list="dlSemua" autocomplete="off" data-kel-in placeholder="Tambahkan produk ke keluarga ini…" aria-label="Tambahkan produk ke keluarga ini"><button type="button" class="btn" data-kel-tambah="1">Tambah</button></div>' +
-    '<p class="bantu">Keluarga dibentuk otomatis dari nama produk. Bila ada varian yang tidak ikut (mis. salah eja), ketik namanya lalu tambahkan. Varian yang tidak semestinya ikut bisa dipisahkan di tabel.</p></div>';
-}
-function tabelVarian(f) {
-  var mx = Math.max(f.bawah.length, 1);
-  f.varian.forEach(function (v) { mx = Math.max(mx, v.rows.length); });
-  var bar = function (n, jenis) { return '<span class="jalur"><span class="batang ' + jenis + (n ? '' : ' kosong') + '" style="width:' + Math.round(100 * n / mx) + '%"></span></span>'; };
-  var h = '<div class="tabel-bungkus"><table class="tabel"><thead><tr><th>Varian (nama internal)</th><th class="num">Harga kami</th><th class="num">Usulan paling cocok</th><th class="num">RS</th><th class="num">Unit</th><th>Sebaran</th><th class="aksi-internal"></th></tr></thead><tbody>';
-  h += '<tr class="baris-bawah"><td>Di bawah varian termurah (anggaran tidak cukup)</td><td class="num">&lt; ' + rpPenuh(Math.round(f.lantai)) + '</td><td class="num">' + f.bawah.length + '</td><td class="num">' + uniq(f.bawah.map(function (r) { return r.rs; })).length + '</td><td class="num">' + ni.format(f.bawah.reduce(function (a, r) { return a + r.qty; }, 0)) + '</td><td>' + bar(f.bawah.length, 'bawah') + '</td><td class="aksi-internal"></td></tr>';
-  f.varian.forEach(function (v) {
-    var aksi = KEL[v.p.nama] ? '<button type="button" class="tautan" data-kel-auto="' + esc(v.p.nama) + '">Kembalikan otomatis</button>'
-      : f.members.length > 1 ? '<button type="button" class="tautan" data-kel-keluar="' + esc(v.p.nama) + '">Pisahkan</button>' : '';
-    h += '<tr><td>' + esc(v.p.nama) + '</td><td class="num">' + rpPenuh(v.hk) + '</td><td class="num">' + v.rows.length + '</td><td class="num">' + v.rs.size + '</td><td class="num">' + ni.format(v.unit) + '</td><td>' + bar(v.rows.length, 'cocok') + '</td><td class="aksi-internal">' + aksi + '</td></tr>';
-  });
-  return h + '</tbody></table></div>';
-}
-function saranHtml(f) {
-  var pct = function (a, b) { return b ? Math.round(100 * a / b) + '%' : '–'; };
-  var h = '<ul class="saran">';
-  h += '<li><b>Sebaran anggaran RS</b> (harga satuan): 25% usulan ≤ ' + rpPenuh(Math.round(f.p25)) + ', median ' + rpPenuh(Math.round(f.med)) + ', 75% usulan ≤ ' + rpPenuh(Math.round(f.p75)) + '. Median anggaran = ' + pct(f.med, f.hmin) + ' dari harga varian termurah kami.</li>';
-  h += f.kurang > 0
-    ? '<li><b>Kurang berapa:</b> median anggaran di bawah batas varian termurah (' + rpPenuh(Math.round(f.lantai)) + ', sudah dengan toleransi ' + S.tol + '%). Kurang ' + rpPenuh(Math.round(f.kurang)) + ' (' + pct(f.kurang, f.lantai) + ').</li>'
-    : '<li><b>Posisi:</b> median anggaran sudah di atas batas varian termurah kami (' + rpPenuh(Math.round(f.lantai)) + ').</li>';
-  h += '<li><b>Sebaiknya berapa:</b> harga sekitar ' + rpPenuh(f.saran50) + ' menjangkau separuh usulan; harga sekitar ' + rpPenuh(f.saranMaks) + ' memberi nilai terbesar (harga × unit yang cukup). Dihitung langsung dari anggaran RS, tanpa toleransi. Bukan jaminan menang.</li></ul>';
-  return h;
-}
-function detailPeluang(f) {
-  var h = '<section><h3>Varian dan sebaran anggaran RS</h3>' + tabelVarian(f) + bagianTambahKeluarga() + '</section>';
-  if (!f.all.length) {
-    return h + '<p class="kosong-info">Tidak ada usulan RS yang cocok dengan keluarga ini pada filter saat ini. Bila Anda yakin ada pasarnya, periksa pemetaan produk baku (tab Per produk) atau longgarkan filter provinsi.</p>';
-  }
-  h += '<section><h3>Posisi anggaran dan saran harga</h3>' + saranHtml(f) + '</section>';
-  h += pembandingHtml(f);
-  var by = {}, prov = {}, rsM = {};
-  f.all.forEach(function (r) { (by[r.produk] || (by[r.produk] = [])).push(r); });
-  f.ok.forEach(function (r) {
-    var p = prov[r.prov] || (prov[r.prov] = { unit: 0, rs: new Set() });
-    p.unit += r.qty; p.rs.add(r.rs);
-    var o = rsM[r.rs] || (rsM[r.rs] = { rs: r.rs, prov: r.prov, qty: 0, harga: 0 });
-    o.qty += r.qty; o.harga = Math.max(o.harga, r.harga);
-  });
-  var kb = 'kel:' + f.key + ':baku', lb = lainBatas(kb, BATAS_LIST), bk = Object.keys(by).sort(function (a, b) { return by[b].length - by[a].length; });
-  h += '<section><h3>Produk baku yang cocok</h3><table class="banding"><thead><tr><th>Produk baku</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah</th></tr></thead><tbody>' +
-    bk.slice(0, lb).map(function (k) {
-      return '<tr><td>' + esc(k) + '</td><td class="num">' + by[k].length + '</td><td class="num">' + uniq(by[k].map(function (r) { return r.rs; })).length + '</td><td class="num">' + rp(median(by[k].map(function (r) { return r.harga; }))) + '</td></tr>';
-    }).join('') + '</tbody></table>' + lainTombol(kb, bk.length, BATAS_LIST) + '</section>';
-  var kp = 'kel:' + f.key + ':prov', lp = lainBatas(kp, BATAS_LIST), pv = Object.keys(prov).sort(function (a, b) { return prov[b].unit - prov[a].unit; });
-  if (pv.length) h += '<section><h3>Provinsi dengan potensi terbesar</h3><table class="banding"><thead><tr><th>Provinsi</th><th class="num">Unit usulan yang cukup</th><th class="num">RS</th></tr></thead><tbody>' +
-    pv.slice(0, lp).map(function (k) { return '<tr><td>' + esc(k) + '</td><td class="num">' + ni.format(prov[k].unit) + '</td><td class="num">' + prov[k].rs.size + '</td></tr>'; }).join('') + '</tbody></table>' + lainTombol(kp, pv.length, BATAS_LIST) + '</section>';
-  var rl = Object.keys(rsM).map(function (k) { return rsM[k]; }).sort(function (a, b) { return b.qty - a.qty; }).slice(0, 10);
-  if (rl.length) h += '<section><h3>RS dengan usulan yang cukup (10 terbesar)</h3><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS</th><th>Provinsi</th><th class="num">Unit</th><th class="num">Harga usulan tertinggi</th><th>Sumber RAB</th></tr></thead><tbody>' +
-    rl.map(function (o) { var r0 = f.ok.filter(function (r) { return r.rs === o.rs; })[0]; return '<tr><td>' + esc(o.rs) + '</td><td>' + esc(o.prov) + '</td><td class="num">' + ni.format(o.qty) + '</td><td class="num">' + rpPenuh(o.harga) + '</td><td>' + sumberHtml(r0) + '</td></tr>'; }).join('') +
-    '</tbody></table></div></section>';
-  // periksa usulan: operator membuka sumber RAB lalu memastikan usulan ini memang produk yang dimaksud
-  var kk = 'kel:' + f.key + ':periksa', lk = lainBatas(kk, BATAS_PERIKSA), us = f.all.slice().sort(function (a, b) { return b.harga - a.harga; });
-  h += '<section class="aksi-internal"><h3>Periksa usulan (' + us.length + ')</h3><p class="bantu">Klik nama produk acuan untuk pratinjau e-katalog di samping, atau kode RAB untuk membuka sumbernya, lalu pastikan produknya. Bila keliru, ketik produk kami yang benar dan klik Pindahkan.</p><div class="tabel-bungkus"><table class="tabel"><thead><tr><th>RS dan nama usulan</th><th class="num">Harga satuan</th><th>Produk acuan (e-katalog)</th><th>Sumber RAB</th><th>Koreksi</th></tr></thead><tbody>' +
-    us.slice(0, lk).map(function (r) {
-      var k = kunciR(r), c = KOR[k], ke = esc(k);
-      var tanda = !c ? 'otomatis' : c.s === 'VALID' ? 'sudah dinyatakan benar' : 'dialihkan ke ' + esc(c.p);
-      return '<tr><td>' + esc(r.rs) + '<div class="kecil">' + esc(r.asal || r.produk) + (r.asal && r.asal !== r.produk ? ' → ' + esc(r.produk) : '') + '</div><div class="kecil">pencocokan: ' + tanda + '</div></td><td class="num">' + rpPenuh(r.harga) + '</td><td>' + (acuanHtml(r) || '<span class="kecil">tidak ada tautan</span>') + '</td><td>' + sumberHtml(r) + '</td>' +
-        '<td><div class="koreksi"><input type="text" list="dlSemua" autocomplete="off" data-koreksi-in placeholder="Produk yang benar…" aria-label="Produk kami yang benar">' +
-        '<button type="button" class="btn" data-koreksi="KOREKSI" data-kunci="' + ke + '">Pindahkan</button>' +
-        '<button type="button" class="tautan" data-koreksi="VALID" data-kunci="' + ke + '" data-produk="' + esc(f.nama) + '">Sudah benar</button>' +
-        '<button type="button" class="tautan" data-koreksi="BUKAN" data-kunci="' + ke + '">Bukan produk kami</button>' +
-        (c ? '<button type="button" class="tautan" data-koreksi="HAPUS" data-kunci="' + ke + '">Kembalikan otomatis</button>' : '') + '</div></td></tr>';
-    }).join('') + '</tbody></table></div>' + lainTombol(kk, us.length, BATAS_PERIKSA) + '</section>';
-  return h;
-}
-function simpanKoreksi(items) {
-  banner('');
-  items.forEach(function (it) {
-    if (it.status === 'HAPUS') delete KOR[it.kunci];
-    else KOR[it.kunci] = { s: it.status, p: it.produk || '', pid: it.produkId || '' };
-  });
-  render();
-  api('koreksi_simpan', { sesi: SESI, items: items }).catch(function (e) {
-    if (e.kode === 'sesi') galatApi(e); else banner('Koreksi belum tersimpan di Sheet: ' + e.message + '. Pastikan RAB_Tahap4_Koreksi.gs sudah dipasang dan dideploy ulang.');
-  });
-}
-function simpanKeluarga(items) {
-  banner('');
-  items.forEach(function (it) {
-    if (!it.keluarga || it.keluarga === kunciAuto(it.produk)) { delete KEL[it.produk]; it.keluarga = ''; }
-    else KEL[it.produk] = it.keluarga;
-  });
-  render();
-  api('keluarga_simpan', { sesi: SESI, items: items }).catch(function (e) {
-    if (e.kode === 'sesi') galatApi(e); else banner('Perubahan keluarga belum tersimpan di Sheet: ' + e.message + '. Pastikan RAB_Tahap4_Koreksi.gs sudah dipasang dan dideploy ulang.');
-  });
-}
-
-/* ---------------- halaman produk (internal; dasar untuk presentasi) ---------------- */
-function kpiHalaman(f) {
-  var unit = f.ok.reduce(function (a, r) { return a + r.qty; }, 0), prov = uniq(f.ok.map(function (r) { return r.prov; })).length;
-  var k = function (judul, nilai, cat) { return '<div class="kpi-h"><span>' + judul + '</span><b>' + nilai + '</b>' + (cat ? '<small>' + cat + '</small>' : '') + '</div>'; };
-  return '<div class="kpi-halaman">' +
-    k('RS yang anggarannya cukup', f.rsOk.size + ' / ' + f.rsAll.size, 'dari RS yang mengusulkan') +
-    k('Usulan yang cukup', f.ok.length + ' / ' + f.all.length, f.all.length ? Math.round(f.cakupan * 100) + '% dari usulan' : 'belum ada usulan') +
-    k('Unit usulan yang cukup', ni.format(unit), prov + ' provinsi') +
-    k('Median anggaran RS', f.all.length ? rp(f.med) : '–', f.all.length ? Math.round(100 * f.med / f.hmin) + '% dari harga varian termurah' : '') +
-    k('Potensi nilai', rp(f.nilai), 'unit cukup × harga kami') +
-    k('Harga produk kami', f.hmin === f.hmaks ? rp(f.hmin) : rp(f.hmin) + ' – ' + rp(f.hmaks), f.members.length + ' varian') + '</div>';
-}
-function namaPenyediaHtml(o) {                 // nama penyedia (kolom R) sebagai tautan produk acuan (kolom Q), produk lain di bawahnya
-  if (!o.urls.length) return esc(o.nama);
-  var h = acuanItem(o.urls[0], o.nama, o.nama, slugProduk(o.urls[0]));
-  if (o.urls.length > 1) {
-    h += '<div class="kecil">Produk lain: </div>' + o.urls.slice(1, 4).map(function (u) {
-      var n = slugProduk(u) || namaDariUrl(u);
-      return acuanItem(u, n, o.nama + ' \u2014 ' + n);
-    }).join('') + (o.urls.length > 4 ? '<div class="kecil">+' + (o.urls.length - 4) + ' lagi</div>' : '');
-  }
-  return h;
-}
-function pembandingHtml(f) {   // pembanding: penyedia / produk acuan e-katalog yang dipakai RS sebagai dasar harga
-  var by = {};
-  f.all.forEach(function (r) {
-    var L = daftarLink(r.link), nm = r.penyedia || (L.length ? namaDariUrl(L[0]) : '');
-    if (!nm) return;
-    var o = by[nm] || (by[nm] = { nama: nm, hg: [], rs: new Set(), urls: [] });
-    o.hg.push(r.harga); o.rs.add(r.rs);
-    L.forEach(function (u) { if (/^https?:\/\//i.test(u) && slugPenyedia(u) === slugPenyedia(L[0]) && o.urls.indexOf(u) < 0) o.urls.push(u); });
-  });
-  var ks = Object.keys(by).sort(function (a, b) { return by[b].hg.length - by[a].hg.length; });
-  if (!ks.length) return '<section><h3>Harga kami dibanding acuan di RAB</h3><p class="kosong-info">Tidak ada usulan yang mencantumkan penyedia acuan.</p></section>';
-  var tanpa = f.all.length - ks.reduce(function (a, k) { return a + by[k].hg.length; }, 0);
-  var kk = 'kel:' + f.key + ':penyedia', lb = lainBatas(kk, 10);
-  return '<section><h3>Harga kami dibanding acuan di RAB</h3><table class="banding"><thead><tr><th>Penyedia / produk acuan</th><th class="num">Usulan</th><th class="num">RS</th><th class="num">Harga tengah di RAB</th><th class="num">Harga kami</th><th>Selisih</th></tr></thead><tbody>' +
-    ks.slice(0, lb).map(function (k) {
-      var o = by[k], m = median(o.hg.filter(function (x) { return x > 0; })), d = m ? Math.round((f.hmin - m) / m * 100) : 0;
-      var teks = !m ? '–' : d < 0 ? 'kami lebih murah ' + (-d) + '%' : d > 0 ? 'kami lebih mahal ' + d + '%' : 'setara';
-      return '<tr><td>' + namaPenyediaHtml(o) + '</td><td class="num">' + o.hg.length + '</td><td class="num">' + o.rs.size + '</td><td class="num">' + rp(m) + '</td><td class="num">' + rp(f.hmin) + '</td><td class="' + (d > 0 ? 'mahal' : d < 0 ? 'murah' : '') + '">' + teks + '</td></tr>';
-    }).join('') + '</tbody></table>' + lainTombol(kk, ks.length, 10) +
-    '<p class="bantu">Harga tengah di RAB adalah anggaran RS yang mengacu ke penyedia itu, bukan daftar harga resmi mereka. Harga kami = varian termurah' + (S.pajak === 'pajak' ? ', termasuk pajak' : ', sebelum pajak') + '.' + (tanpa ? ' ' + tanpa + ' usulan tidak mencantumkan penyedia.' : '') + '</p></section>';
-}
-function renderHalaman(rows) {
-  var f = peluang(rows).filter(function (x) { return x.key === S.hal; })[0];
-  var h = '<div class="hal-keluar"><button type="button" class="btn" data-pres="1">Keluar dari mode presentasi</button></div>' +
-    '<section class="hal-bar aksi-internal"><button type="button" class="btn" data-kembali="1">← Kembali ke daftar</button><label>Pindah ke produk lain<input type="text" id="pilihHal" list="dlProduk" autocomplete="off" placeholder="Ketik nama produk, mis. fox pro" value="' + esc(f ? f.nama : '') + '"></label>' +
-    (f ? '<button type="button" class="btn" data-pres="1">Mode presentasi</button><button type="button" class="btn" data-cetak="1">Cetak / simpan PDF</button>' : '') + '</section>' + daftarProdukOpsi();
-  if (!f) { $('#panel').innerHTML = h + '<div class="kosong-besar"><b>Produk tidak ditemukan pada filter ini</b>Longgarkan filter atau kembali ke daftar.</div>'; return; }
-  h += '<header class="hal-kepala"><div><h2>' + esc(f.nama) + '</h2><p>' + f.members.length + ' varian · stok ' + ni.format(f.stok) + '</p></div>' +
-    '<div class="hal-pil"><span class="pil s-' + PIL_INDEKS[f.indeks] + '">' + INDEKS_PANJANG[f.indeks] + '</span> <span class="pil s-' + f.status + '">' + STATUS[f.status] + '</span></div></header>';
-  h += kpiHalaman(f);
-  h += '<p class="hal-sumber">Sumber: usulan RAB rumah sakit pada filter terpilih, toleransi harga ' + S.tol + '%. Peluang adalah indeks dari bukti di RAB, bukan probabilitas menang: RAB belum tentu menjadi pembelian.</p>';
-  h += detailPeluang(f);
-  $('#panel').innerHTML = h;
-}
-
-/* ---------------- render utama ---------------- */
-function render() {
-  if (S.tab === 'peluang' && !INT) S.tab = 'produk';
-  var diHalaman = S.tab === 'peluang' && !!S.hal && S.jenis === 'Alat Kesehatan';
-  var rows = baris();
-  hitungEdges(rows);
-  renderFilter();
-  renderRingkas(rows);
-  if (S.tab === 'produk') renderProduk(rows); else if (S.tab === 'ruangan') renderRuangan(rows);
-  else if (diHalaman) renderHalaman(rows); else if (S.tab === 'peluang') renderPeluang(rows); else renderData(rows);
-  document.body.classList.toggle('presentasi', diHalaman && !!S.pres);
-  simpanHash();
-}
-
-/* ---------------- ekspor ---------------- */
-var RP = '[$Rp-421] #,##0', NUM = '#,##0', TOSCA = '1F7A78';
-var HINT_KOLOM = {
-  'Nama Alias': 'Nama produk yang sudah diseragamkan dari berbagai penulisan di RAB.',
-  'Nama Asal': 'Nama produk persis seperti tertulis di RAB rumah sakit.',
-  'Jml RS': 'Jumlah satuan kerja / RS yang mengusulkan produk ini.', 'Jml Usulan': 'Jumlah baris usulan.', 'Total Qty': 'Total unit barang yang diusulkan.',
-  'Harga Min': 'Harga satuan terendah.', 'Harga Tengah': 'Nilai tengah (median) harga satuan.', 'Harga Maks': 'Harga satuan tertinggi.',
-  'Total Nilai': 'Jumlah Qty x harga satuan seluruh usulan.', 'Produk Kami (cocok)': 'Produk kami yang cocok dengan nama alias ini. Satu produk per baris di dalam sel.',
-  'Provinsi': 'Provinsi RS pengusul.', 'Kab/Kota': 'Kabupaten / kota RS pengusul.', 'RS': 'Satuan kerja / rumah sakit pengusul.',
-  'Ruangan': 'Ruangan penempatan alat menurut RAB, sudah dibakukan.', 'Sub Bagian': 'Sub bagian di dalam ruangan, bila ada.',
-  'Qty': 'Jumlah barang yang diusulkan.', 'Satuan': 'Satuan barang.', 'Harga Satuan': 'Harga per satuan menurut RAB.', 'Total': 'Qty x harga satuan.',
-  'Penyedia Acuan': 'Penyedia dan produk acuan di e-katalog yang dipakai RS sebagai dasar harga. Klik untuk membuka.',
-  'Tautan Acuan Lain': 'Tautan acuan tambahan, satu per baris di dalam sel.', 'Link RAB': 'Klik untuk membuka file RAB asal (perlu izin akses ke file itu).',
-  'Keterangan': 'Keterangan dari RAB.',
-  'Keluarga Produk Kami': 'Produk kami dengan nama dasar sama; bedanya aksesori (+ trolley, + UPS, + probe).', 'Jumlah Varian': 'Banyaknya varian dalam keluarga.',
-  'Harga Varian Termurah': 'Harga varian kami yang termurah.', 'Harga Varian Termahal': 'Harga varian kami yang termahal.',
-  'Peluang': 'Indeks dari bukti di data RAB (jumlah RS dan persentase usulan yang cukup). Bukan probabilitas menang.', 'Status': 'Penilaian pasar untuk keluarga ini.',
-  'RS Cukup': 'RS yang anggarannya cukup untuk varian kami (sudah dengan toleransi).', 'RS Total': 'Seluruh RS yang mengusulkan.',
-  'Usulan Cukup': 'Usulan yang anggarannya cukup untuk varian kami.', 'Usulan Total': 'Seluruh baris usulan yang cocok.',
-  'Median Anggaran': 'Nilai tengah harga satuan yang dianggarkan RS.', 'Anggaran P25': '25% usulan anggarannya sama atau lebih rendah dari angka ini.', 'Anggaran P75': '75% usulan anggarannya sama atau lebih rendah dari angka ini.',
-  'Kurang dari Batas Varian Termurah': 'Selisih median anggaran ke batas varian termurah. 0 berarti median sudah cukup.',
-  'Saran Harga (jangkau 50% usulan)': 'Harga tertinggi yang masih menjangkau separuh usulan. Hitungan, bukan jaminan menang.',
-  'Saran Harga (nilai terbesar)': 'Harga yang memberi nilai terbesar (harga x unit usulan yang cukup). Hitungan, bukan jaminan menang.',
-  'Varian': 'Nama internal varian.', 'Harga Varian': 'Harga varian kami. Pada baris "Di bawah varian termurah", batas anggaran terendah yang masih diterima.',
-  'Usulan Paling Cocok': 'Usulan yang paling pas dengan varian ini (varian termahal yang anggarannya masih cukup).', 'Jml RS': 'Jumlah RS.', 'Unit': 'Total unit usulan.'
-};
-function hintKolom(h) {
-  h = String(h);
-  if (HINT_KOLOM[h]) return HINT_KOLOM[h];
-  if (h.indexOf('Golongan ') === 0) return 'Jumlah usulan pada golongan harga ini (batas dalam juta rupiah).';
-  return '';
-}
-function unduhBlob(blob, nama) {
-  var u = URL.createObjectURL(blob), a = document.createElement('a');
-  a.href = u; a.download = nama; document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  setTimeout(function () { URL.revokeObjectURL(u); }, 60000);
-}
-// SheetJS edisi gratis tidak bisa membekukan baris, jadi berkas hasilnya dibenahi dengan JSZip
-function simpanXlsx(wb, nama) {
-  var cadangan = function () { XLSX.writeFile(wb, nama); };
-  if (!window.JSZip) { cadangan(); return; }
-  window.JSZip.loadAsync(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })).then(function (z) {
-    var tugas = [];
-    Object.keys(z.files).forEach(function (n) {
-      if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(n)) return;
-      tugas.push(z.file(n).async('string').then(function (x) {
-        z.file(n, x.replace(/<sheetView([^>]*?)\/>/, '<sheetView$1><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView>'));
-      }));
-    });
-    return Promise.all(tugas).then(function () { return z.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }); });
-  }).then(function (blob) { unduhBlob(blob, nama); }).catch(cadangan);
-}
-function slug(t) { return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); }
-
-/* o.rows: baris yang diekspor (bawaan: yang sedang tampil); o.eksternal: tanpa golongan harga, produk kami, dan peluang */
-function exportExcel(o) {
-  o = o || {};
-  var rows = o.rows || baris(), ext = o.eksternal !== undefined ? !!o.eksternal : !INT;
-  var list = urutkan(agregat(rows)), wb = XLSX.utils.book_new();
-  var edges = S.edges, lab = bandLabels(edges), pk = !ext && punyaKatalog();
-  var HEAD = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { patternType: 'solid', fgColor: { rgb: TOSCA } }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true } };
-  var LINK = { font: { bold: true, underline: true, color: { rgb: TOSCA } }, alignment: { vertical: 'top' } };
-
-  // sel dapat berupa nilai biasa atau { v: teks, l: tautan }
-  function nilaiSel(c) { return c && typeof c === 'object' ? c.v : c; }
-  function tulis(nama, header, data, fmt) {
-    var ws = XLSX.utils.aoa_to_sheet([header].concat(data.map(function (r) { return r.map(nilaiSel); })));
-    var lebar = header.map(function (h) { return String(h).length; }), tinggi = [{ hpt: 32 }];
-    header.forEach(function (h, j) {
-      var sel = ws[XLSX.utils.encode_cell({ r: 0, c: j })], t = hintKolom(h);
-      sel.s = HEAD;
-      if (t) sel.c = [{ a: 'Kamus RS', t: t }];
-    });
-    data.forEach(function (r, i) {
-      var baris = 1;
-      r.forEach(function (c, j) {
-        var v = nilaiSel(c), sel = ws[XLSX.utils.encode_cell({ r: i + 1, c: j })], teks;
-        if (!sel) return;
-        if (typeof v === 'number') {
-          if (fmt[j]) sel.z = fmt[j];
-          sel.s = { alignment: { vertical: 'top' } };
-          teks = fmt[j] === RP ? 'Rp ' + ni.format(v) : ni.format(v);
-        } else {
-          teks = String(v == null ? '' : v);
-          sel.s = { alignment: { vertical: 'top', wrapText: true } };
-          if (c && typeof c === 'object' && c.l) { sel.l = { Target: c.l, Tooltip: 'Buka' }; sel.s = LINK; }
-        }
-        var bag = teks.split('\n');
-        if (bag.length > baris) baris = bag.length;
-        bag.forEach(function (t) { if (t.length > lebar[j]) lebar[j] = t.length; });
-      });
-      tinggi.push(baris > 1 ? { hpt: 15 * baris } : null);
-    });
-    ws['!cols'] = lebar.map(function (w) { return { wch: Math.min(60, Math.max(10, w + 2)) }; });
-    ws['!rows'] = tinggi.map(function (t) { return t || {}; });
-    if (data.length) ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: data.length, c: header.length - 1 } }) };
-    XLSX.utils.book_append_sheet(wb, ws, nama);
-  }
-
-  // 1. ringkasan produk (versi eksternal tanpa golongan harga dan tanpa produk kami)
-  var h1 = ['Nama Alias', 'Jml RS', 'Jml Usulan', 'Total Qty', 'Harga Min', 'Harga Tengah', 'Harga Maks', 'Total Nilai'];
-  var f1 = [null, NUM, NUM, NUM, RP, RP, RP, RP];
-  if (!ext) {
-    h1 = h1.concat(lab.map(function (l) { return 'Golongan ' + l + (S.ukur === 'unit' ? ' (unit)' : ''); }));
-    lab.forEach(function () { f1.push(NUM); });
-  }
-  if (pk) h1.push('Produk Kami (cocok)');
-  var d1 = list.map(function (a) {
-    var row = [a.nama, a.rs.size, a.rows.length, a.qty, a.min, a.med, a.max, a.nilai];
-    if (!ext) {
-      var band = lab.map(function () { return 0; });
-      a.rows.forEach(function (r) { if (r.harga > 0) band[bandIdx(r.harga, edges)] += S.ukur === 'unit' ? r.qty : 1; });
-      row = row.concat(band);
-    }
-    if (pk) row.push(cocok(a.nama).daftar.map(function (p) { return p.nama + ' (Rp ' + ni.format(hargaSendiri(p)) + ')'; }).join('\n'));   // satu produk per baris di dalam sel (Alt+Enter)
-    return row;
-  });
-  tulis('Ringkasan Produk', h1, d1, f1);
-
-  // 2. data rinci, dengan tautan ke file RAB sebagai acuan
-  var h2 = ['Provinsi', 'Kab/Kota', 'RS', 'Ruangan', 'Sub Bagian', 'Nama Alias', 'Nama Asal', 'Qty', 'Satuan', 'Harga Satuan', 'Total', 'Penyedia Acuan', 'Tautan Acuan Lain', 'Link RAB', 'Keterangan'];
-  var f2 = [null, null, null, null, null, null, null, NUM, null, RP, RP];
-  var d2 = rows.slice().sort(function (a, b) { return a.prov.localeCompare(b.prov) || a.rs.localeCompare(b.rs) || a.ruang.localeCompare(b.ruang) || a.produk.localeCompare(b.produk); }).map(function (r) {
-    var L = daftarLink(r.link), u = urlRab(r);
-    var pv = L.length ? { v: r.penyedia || namaDariUrl(L[0]), l: L[0] } : (r.penyedia || '');
-    return [r.prov, r.kab, r.rs, r.ruang, r.sub, r.produk, r.asal, r.qty, r.satuan, r.harga, r.total, pv, L.slice(1).join('\n'), u ? { v: 'Buka RAB', l: u } : '', r.ket];
-  });
-  tulis('Data Rinci', h2, d2, f2);
-
-  // 3. khusus mode internal (bukan untuk dibagikan): peluang per keluarga produk kami dan per varian
-  if (!ext && INT && S.jenis === 'Alat Kesehatan') {
-    var kel = peluang(rows).filter(function (f) { return f.all.length; });
-    var h3 = ['Keluarga Produk Kami', 'Jumlah Varian', 'Harga Varian Termurah', 'Harga Varian Termahal', 'Peluang', 'Status', 'RS Cukup', 'RS Total', 'Usulan Cukup', 'Usulan Total', 'Median Anggaran', 'Anggaran P25', 'Anggaran P75', 'Kurang dari Batas Varian Termurah', 'Saran Harga (jangkau 50% usulan)', 'Saran Harga (nilai terbesar)'];
-    var f3 = [null, NUM, RP, RP, null, null, NUM, NUM, NUM, NUM, RP, RP, RP, RP, RP, RP];
-    tulis('Peluang', h3, kel.map(function (f) { return [f.nama, f.members.length, f.hmin, f.hmaks, INDEKS_PANJANG[f.indeks], STATUS[f.status], f.rsOk.size, f.rsAll.size, f.ok.length, f.all.length, Math.round(f.med), Math.round(f.p25), Math.round(f.p75), Math.round(f.kurang), f.saran50, f.saranMaks]; }), f3);
-    var h4 = ['Keluarga Produk Kami', 'Varian', 'Harga Varian', 'Usulan Paling Cocok', 'Jml RS', 'Unit'], d4 = [];
-    kel.forEach(function (f) {
-      d4.push([f.nama, '(Di bawah varian termurah)', Math.round(f.lantai), f.bawah.length, uniq(f.bawah.map(function (r) { return r.rs; })).length, f.bawah.reduce(function (a, r) { return a + r.qty; }, 0)]);
-      f.varian.forEach(function (v) { d4.push([f.nama, v.p.nama, v.hk, v.rows.length, v.rs.size, v.unit]); });
-    });
-    tulis('Peluang Varian', h4, d4, [null, null, RP, NUM, NUM, NUM]);
-  }
-  simpanXlsx(wb, o.nama || ('kebutuhan-rs-2027-' + (S.jenis === 'Sarana' ? 'sarana' : 'alkes') + '.xlsx'));
-}
-
-/* ---------------- bagikan (internal) ---------------- */
-function lolosSH(r) {
-  if (!SH.jenis.length || SH.jenis.indexOf(r.jenis) < 0) return false;
-  for (var i = 0; i < FK.length; i++) if (SH[FK[i]].length && SH[FK[i]].indexOf(r[FK[i]]) < 0) return false;
-  return true;
-}
-function ringkasCakupan(sc) {
-  var p = [];
-  if (sc.jenis && sc.jenis.length) p.push(sc.jenis.join(' + '));
-  FK.forEach(function (k) { p.push(DDJ[k] + ': ' + (sc[k] && sc[k].length ? banyak(sc[k], 2) : 'semua')); });
-  return p.join(' · ');
-}
-function bukaBagikan() {
-  SH = { jenis: [S.jenis], prov: S.prov.slice(), rs: S.rs.slice(), ruang: S.ruang.slice(), produk: S.produk.slice() };
-  $('#bgLabel').value = ''; $('#bgHari').value = 30; $('#bgHasil').innerHTML = '';
-  BG_TIPE = 'link';
-  renderBagikan();
-  muatDaftarBagikan();
-  $('#dlgBagikan').showModal();
-}
-function renderBagikan() {
-  $$('#dlgBagikan [data-dd]').forEach(ddPerbarui);
-  $$('#dlgBagikan [data-bgjenis]').forEach(function (i) { i.checked = SH.jenis.indexOf(i.dataset.bgjenis) >= 0; });
-  var rows = DATA.filter(lolosSH), h;
-  if (!SH.jenis.length) h = '<span class="awas">Pilih jenis data.</span>';
-  else {
-    h = '<b>' + ni.format(rows.length) + ' baris</b> dari ' + uniq(rows.map(function (r) { return r.rs; })).length + ' RS di ' + uniq(rows.map(function (r) { return r.prov; })).length + ' provinsi akan ikut dibagikan.';
-    var bebas = FK.filter(function (k) { return !SH[k].length; }).map(function (k) { return DDJ[k]; });
-    if (bebas.length) h += '<br><span class="awas">Tidak dibatasi: ' + bebas.join(', ') + '.</span> Semua isi dimensi itu ikut terkirim.';
-  }
-  var xls = BG_TIPE === 'xls';
-  if (xls && SH.jenis.length) h += '<br>File Excel berisi ringkasan produk dan data rinci. <b>Tanpa golongan harga</b> dan tanpa data produk kami.';
-  $('#bgInfo').innerHTML = h;
-  $$('#dlgBagikan input[name=bgtipe]').forEach(function (i) { i.checked = i.value === BG_TIPE; });
-  $$('#dlgBagikan [data-hanya-link]').forEach(function (el) { el.hidden = xls; });
-  $('#bgBuat').textContent = xls ? 'Unduh Excel' : 'Buat tautan';
-  $('#bgBuat').disabled = !SH.jenis.length || !rows.length;
-}
-function urlBagikan(token) { return location.href.split('#')[0] + '#t=' + token; }
-function muatDaftarBagikan() {
-  $('#bgDaftar').innerHTML = '<div class="kosong">Memuat…</div>';
-  api('bagikan_daftar', { sesi: SESI }).then(function (j) {
-    if (!j.daftar.length) { $('#bgDaftar').innerHTML = '<div class="kosong">Belum ada tautan.</div>'; return; }
-    $('#bgDaftar').innerHTML = '<table class="tabel"><thead><tr><th>Nama dan cakupan</th><th>Berlaku sampai</th><th class="num">Dibuka</th><th>Status</th><th></th></tr></thead><tbody>' + j.daftar.map(function (d) {
-      return '<tr><td>' + esc(d.label || '(tanpa nama)') + '<div class="kecil">' + esc(ringkasCakupan(d.cakupan || {})) + '</div></td><td>' + esc(tgl(d.berlaku)) + '</td><td class="num">' + d.diakses + '</td><td><span class="status-t ' + esc(d.status) + '">' + esc(d.status) + '</span></td>' +
-        '<td>' + (d.status === 'AKTIF' ? '<button type="button" class="tautan" data-bgsalin="' + esc(d.token) + '">Salin</button> · <button type="button" class="tautan" data-bgcabut="' + esc(d.token) + '">Cabut</button>' : '') + '</td></tr>';
-    }).join('') + '</tbody></table>';
-  }).catch(galatApi);
-}
-function salinTeks(t, tombol) {
-  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).catch(function () { window.prompt('Salin teks ini:', t); });
-  if (tombol) { var a = tombol.textContent; tombol.textContent = 'Tersalin'; setTimeout(function () { tombol.textContent = a; }, 1500); }
-}
-
-/* ---------------- events ---------------- */
-function pasangEvent() {
-  document.addEventListener('change', function (e) {
-    var t = e.target, host = t.closest && t.closest('[data-dd]');
-    if (host && t.matches('[data-ddv]')) {
-      ddUbah(host, function (arr) { var v = t.dataset.ddv, i = arr.indexOf(v); if (t.checked && i < 0) arr.push(v); if (!t.checked && i >= 0) arr.splice(i, 1); });
-    } else if (t.name === 'jenis') { S.jenis = t.value; S.ruang = []; S.produk = []; S.buka = null; S.band = null; S.gap = false; S.st = ''; render(); }
-    else if (t.id === 'pilihHal') {
-      var pH = PROD_BY[(t.value || '').trim()];
-      if (!pH) { if ((t.value || '').trim()) banner('Pilih nama produk dari petunjuk yang muncul saat mengetik.'); return; }
-      banner(''); S.hal = kunciKel(pH.nama); render();
-    }
-    else if (t.name === 'bgtipe') { BG_TIPE = t.value === 'xls' ? 'xls' : 'link'; $('#bgHasil').innerHTML = ''; renderBagikan(); }
-    else if (t.name === 'ukur') { S.ukur = t.value; render(); }
-    else if (t.name === 'pajak') { S.pajak = t.value; S.band = null; render(); }
-    else if (t.name === 'gmode') {
-      if (t.value === 'manual' && !S.manualSet) S.manual = S.edges.slice();   // mulai dari batas yang sedang terlihat
-      S.gmode = t.value; S.band = null; render();
-    }
-    else if (t.id === 'gap') { S.gap = t.checked; render(); }
-    else if (t.id === 'urut') { S.urut = t.value; render(); }
-    else if (t.id === 'edges') { var ed = parseEdges(t.value); if (ed) { S.manual = ed; S.manualSet = true; S.gmode = 'manual'; S.band = null; } render(); }
-    else if (t.matches('[data-khusus]')) { var ek = parseEdges(t.value); if (ek) S.khusus[t.dataset.khusus] = ek; else delete S.khusus[t.dataset.khusus]; render(); }
-    else if (t.matches('[data-banding]')) {
-      var kb = t.dataset.banding, ib = S.banding.indexOf(kb);
-      if (t.checked && ib < 0) S.banding.push(kb); if (!t.checked && ib >= 0) S.banding.splice(ib, 1);
-      render();
-    }
-    else if (t.matches('[data-par]')) {
-      var p = t.dataset.par;
-      if (p === 'tol') S.tol = angka(t.value, 0, 50, 10);
-      else if (p === 'tinggi') S.tinggi = angka(t.value, 10, 100, 60);
-      else if (p === 'minrs') S.minrs = angka(t.value, 1, 100, 3);
-      else if (p === 'ps') S.ps = t.value;
-      else if (p === 'jb') { S.jb = t.value; tampil.peluang = 60; }
-      render();
-    }
-    else if (t.matches('[data-bgjenis]')) {
-      var v = t.dataset.bgjenis, i = SH.jenis.indexOf(v);
-      if (t.checked && i < 0) SH.jenis.push(v); if (!t.checked && i >= 0) SH.jenis.splice(i, 1);
-      renderBagikan();
-    }
-    else if (t.matches('[data-tambah]') && t.value) {
-      var n = t.dataset.tambah, cur = cocok(n).daftar.map(function (p2) { return p2.nama; });
-      if (cur.indexOf(t.value) < 0) cur = cur.concat([t.value]);
-      simpanPeta(n, cur);
-    }
-  });
-  document.addEventListener('input', function (e) {
-    var t = e.target;
-    if (t.id === 'cari') { clearTimeout(pasangEvent._t); pasangEvent._t = setTimeout(function () { S.q = t.value; S.band = null; tampil.produk = 60; tampil.data = 200; render(); $('#cari').focus(); }, 200); }
-    else if (t.id === 'cariKel') {
-      clearTimeout(pasangEvent._t2);
-      pasangEvent._t2 = setTimeout(function () { S.qk = t.value; tampil.peluang = 60; render(); var el = $('#cariKel'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 250);
-    }
-    else if (t.matches && t.matches('[data-ddcari]')) ddPerbarui(t.closest('[data-dd]'));
-  });
-  document.addEventListener('click', function (e) {
-    var t = e.target.closest('button'); if (!t) return;
-    var host = t.closest('[data-dd]');
-    if (host && t.matches('[data-ddkosong]')) ddUbah(host, function (arr) { arr.length = 0; });
-    else if (host && t.matches('[data-ddsemua]')) ddUbah(host, function (arr) { (host._vis || []).forEach(function (v) { if (arr.indexOf(v) < 0) arr.push(v); }); });
-    else if (t.id === 'btnHasil') { $('.filter-lipat').open = false; $('#isi').scrollIntoView(); }
-    else if (t.id === 'btnReset') { S.prov = []; S.rs = []; S.ruang = []; S.produk = []; S.q = ''; S.gap = false; S.band = null; S.st = ''; S.jb = ''; S.banding = []; S.manual = CFG.batasHargaAwal.slice(); S.manualSet = false; S.gmode = 'auto'; S.khusus = {}; $$('[data-ddcari]').forEach(function (i) { i.value = ''; }); render(); }
-    else if (t.dataset.edges) { S.manual = parseEdges(t.dataset.edges); S.manualSet = true; S.gmode = 'manual'; S.band = null; render(); }
-    else if (t.dataset.tab) { S.tab = t.dataset.tab; S.hal = ''; S.pres = false; S.band = null; render(); }
-    else if (t.dataset.kembali !== undefined) { S.hal = ''; S.pres = false; render(); window.scrollTo(0, posisiDaftar); }
-    else if (t.dataset.lihatBanding !== undefined) { S.lihatBanding = !S.lihatBanding; render(); }
-    else if (t.dataset.kosongBanding !== undefined) { S.banding = []; render(); }
-    else if (t.dataset.band !== undefined) { var b = Number(t.dataset.band); S.band = S.band === b ? null : b; render(); }
-    else if (t.dataset.st) { S.st = S.st === t.dataset.st ? '' : t.dataset.st; tampil.peluang = 60; render(); }
-    else if (t.dataset.lepas) { var n = t.closest('[data-produk]').dataset.produk; var sisa = cocok(n).daftar.map(function (p) { return p.nama; }).filter(function (x) { return x !== t.dataset.lepas; }); simpanPeta(n, sisa.length ? sisa : [TANPA]); }
-    else if (t.dataset.tanpa !== undefined) simpanPeta(t.dataset.tanpa, [TANPA]);
-    else if (t.dataset.auto) simpanPeta(t.dataset.auto, []);
-    else if (t.dataset.lainnya !== undefined) {
-      var nmL = t.dataset.lainnya, dL = t.closest('[data-produk]');
-      lainBuka[nmL] = !lainBuka[nmL];
-      var agL = agregat(baris()).filter(function (x) { return x.nama === nmL; })[0];
-      if (dL && agL) $('[data-detail]', dL).innerHTML = detail(agL, punyaKatalog());
-    }
-    else if (t.dataset.halaman !== undefined) { if (!S.hal) posisiDaftar = window.scrollY; S.tab = 'peluang'; S.hal = t.dataset.halaman; render(); window.scrollTo(0, 0); }
-    else if (t.dataset.pres !== undefined) { S.pres = !S.pres; render(); window.scrollTo(0, 0); }
-    else if (t.dataset.cetak !== undefined) window.print();
-    else if (t.dataset.koreksi) {
-      var stK = t.dataset.koreksi, itK = { kunci: t.dataset.kunci, status: stK };
-      if (stK === 'KOREKSI') {
-        var inK = $('[data-koreksi-in]', t.closest('td')), prK = PROD_BY[((inK && inK.value) || '').trim()];
-        if (!prK) { banner('Ketik nama produk kami lalu pilih dari petunjuk yang muncul, baru klik Pindahkan.'); return; }
-        itK.produk = prK.nama; itK.produkId = prK.id || '';
-      } else if (stK === 'VALID') {
-        var pvK = PROD_BY[t.dataset.produk];
-        if (!pvK) return;
-        itK.produk = pvK.nama; itK.produkId = pvK.id || '';
-      }
-      simpanKoreksi([itK]);
-    }
-    else if (t.dataset.pasang !== undefined) {
-      var baku = t.dataset.pasang, inP = $('[data-pasang-in]', t.closest('td')), pP = PROD_BY[((inP && inP.value) || '').trim()];
-      if (!pP) { banner('Ketik nama produk kami lalu pilih dari petunjuk yang muncul, baru klik Pasangkan.'); return; }
-      banner('');
-      var batal = DATA.filter(function (r) { var k = KOR[kunciR(r)]; return r.produk === baku && k && k.s === 'BUKAN'; }).map(function (r) { return { kunci: kunciR(r), status: 'HAPUS' }; });
-      if (batal.length) simpanKoreksi(batal);
-      simpanPeta(baku, [pP.nama]);
-    }
-    else if (t.dataset.kelTambah !== undefined) {
-      var inKt = $('#panel [data-kel-in]'), pKt = PROD_BY[((inKt && inKt.value) || '').trim()];
-      if (!pKt) { banner('Ketik nama produk kami lalu pilih dari petunjuk yang muncul, baru klik Tambah.'); return; }
-      simpanKeluarga([{ produk: pKt.nama, keluarga: S.hal }]);
-    }
-    else if (t.dataset.kelKeluar !== undefined) simpanKeluarga([{ produk: t.dataset.kelKeluar, keluarga: 'PISAH: ' + t.dataset.kelKeluar.toUpperCase() }]);
-    else if (t.dataset.kelAuto !== undefined) simpanKeluarga([{ produk: t.dataset.kelAuto, keluarga: '' }]);
-    else if (t.dataset.lain !== undefined) {
-      lainBuka[t.dataset.lain] = !lainBuka[t.dataset.lain];
-      render();
-    }
-    else if (t.dataset.hapusKhusus) { delete S.khusus[t.dataset.hapusKhusus]; render(); }
-    else if (t.id === 'lanjutProduk') { tampil.produk += 60; render(); }
-    else if (t.id === 'lanjutData') { tampil.data += 200; render(); }
-    else if (t.id === 'lanjutPeluang') { tampil.peluang += 60; render(); }
-    else if (t.id === 'btnExcel') exportExcel();
-    else if (t.id === 'btnBagikan') bukaBagikan();
-    else if (t.id === 'bgTutup') $('#dlgBagikan').close();
-    else if (t.id === 'bgPakaiFilter') { SH.jenis = [S.jenis]; FK.forEach(function (k) { SH[k] = S[k].slice(); }); renderBagikan(); }
-    else if (t.id === 'bgBuat' && BG_TIPE === 'xls') {
-      var rowsX = DATA.filter(lolosSH), lb = slug($('#bgLabel').value) || slug(SH.jenis.join('-'));
-      exportExcel({ rows: rowsX, eksternal: true, nama: 'kebutuhan-rs-2027-bagikan-' + lb + '.xlsx' });
-      $('#bgHasil').innerHTML = '<div class="bg-hasil"><b>Excel disiapkan.</b> ' + ni.format(rowsX.length) + ' baris, tanpa golongan harga. Kirim file hasil unduhan ke penerima.</div>';
-    }
-    else if (t.id === 'bgBuat') {
-      t.disabled = true;
-      api('bagikan_buat', { sesi: SESI, cakupan: SH, label: $('#bgLabel').value, hari: $('#bgHari').value }).then(function (j) {
-        var url = urlBagikan(j.token);
-        $('#bgHasil').innerHTML = '<div class="bg-hasil"><b>Tautan siap.</b> ' + ni.format(j.jumlah) + ' baris, berlaku sampai ' + esc(tgl(j.berlaku)) + '.<label class="tautan-blok"><input type="text" id="bgUrl" readonly value="' + esc(url) + '"><button type="button" class="btn" data-salin="bgUrl">Salin</button></label></div>';
-        $('#bgUrl').select();
-        muatDaftarBagikan();
-      }).catch(function (er) { if (er.kode === 'sesi') { $('#dlgBagikan').close(); galatApi(er); } else $('#bgHasil').innerHTML = '<p class="galat">' + esc(er.message) + '</p>'; })
-        .then(function () { renderBagikan(); });
-    }
-    else if (t.dataset.salin) { var inp = $('#' + t.dataset.salin); inp.select(); salinTeks(inp.value, t); }
-    else if (t.dataset.bgsalin) salinTeks(urlBagikan(t.dataset.bgsalin), t);
-    else if (t.dataset.bgcabut) {
-      if (!window.confirm('Cabut tautan ini? Penerima tidak akan bisa membukanya lagi.')) return;
-      api('bagikan_cabut', { sesi: SESI, token: t.dataset.bgcabut }).then(muatDaftarBagikan).catch(galatApi);
-    }
-    else if (t.id === 'btnKeluar') { sessionStorage.removeItem('rab_sesi'); location.reload(); }
-  });
-  // buka/tutup baris: isi detail dibuat saat dibuka
-  document.addEventListener('toggle', function (e) {
-    var d = e.target;
-    if (!d.matches) return;
-    if (d.matches('details.baris-produk')) {
-      var nama = d.dataset.produk;
-      if (d.open) {
-        $$('details.baris-produk[open]').forEach(function (o) { if (o !== d) o.open = false; });
-        if (S.buka !== nama) S.band = null;
-        S.buka = nama;
-        var a = agregat(baris()).filter(function (x) { return x.nama === nama; })[0];
-        if (a) $('[data-detail]', d).innerHTML = detail(a, punyaKatalog());
-        simpanHash();
-      } else if (S.buka === nama) { S.buka = null; simpanHash(); }
-    }
-  }, true);
-  $('#formMasuk').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var tombol = $('#btnMasuk'); tombol.disabled = true; $('#galatMasuk').hidden = true;
-    api('masuk', { sandi: $('#sandi').value }).then(function (j) {
-      SESI = j.sesi; sessionStorage.setItem('rab_sesi', SESI); $('#sandi').value = '';
-      $('#dlgMasuk').close();
-      return muatInternal();
-    }).catch(function (er) { $('#galatMasuk').textContent = er.message; $('#galatMasuk').hidden = false; })
-      .then(function () { tombol.disabled = false; });
-  });
-  $('#dlgMasuk').addEventListener('cancel', function (e) { e.preventDefault(); });
-}
-
-/* ---------------- pratinjau tautan acuan (verifikasi cepat): jendela samping ---------------- */
-var PV_POP = null;
-function pvPanel() {
-  var p = document.getElementById('pvPanel');
-  if (p) return p;
-  p = document.createElement('aside');
-  p.id = 'pvPanel'; p.hidden = true; p.setAttribute('aria-label', 'Pratinjau di halaman');
-  p.innerHTML = '<div class="pv-kepala"><div class="pv-judul" id="pvJudul"></div><div class="pv-aksi">' +
-    '<button type="button" class="btn" data-pv-jendela title="Buka di jendela terpisah di sisi kanan layar.">Jendela samping</button>' +
-    '<a class="btn" id="pvLuar" target="_blank" rel="noopener" title="Buka di tab baru">Tab baru \u2197</a>' +
-    '<button type="button" class="btn" data-pv-tutup title="Tutup (Esc)" aria-label="Tutup">\u00d7</button></div></div>' +
-    '<p class="bantu pv-info">Bila kotak di bawah kosong atau menolak tampil, situs itu melarang dibuka di dalam halaman lain (e-katalog termasuk). Pakai <b>Jendela samping</b>.</p>' +
-    '<iframe id="pvFrame" title="Pratinjau" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe>';
-  document.body.appendChild(p);
-  return p;
-}
-function pvTutup() {
-  var p = document.getElementById('pvPanel');
-  if (p) { p.hidden = true; $('#pvFrame').src = 'about:blank'; }
-  document.body.classList.remove('pv-buka');
-}
-function hostAcuanAman(u) {                     // hanya situs e-katalog yang boleh memegang referensi ke halaman ini
-  try { return /(^|\.)inaproc\.id$/i.test(new URL(u).hostname); } catch (e) { return false; }
-}
-function pvJendela(url) {                       // jendela terpisah di sisi kanan layar; satu jendela dipakai ulang untuk semua tautan
-  banner('');
-  // Tautan di RAB diisi oleh RS, bukan oleh kita. Untuk situs selain e-katalog, buka tanpa opener supaya halaman
-  // tujuan tidak bisa mengarahkan halaman ini (yang memuat sesi/token) ke situs tiruan.
-  if (!hostAcuanAman(url)) { window.open(url, '_blank', 'noopener,noreferrer'); return; }
-  var ada = false;
-  try { ada = !!(PV_POP && !PV_POP.closed); } catch (e) { ada = false; }
-  if (ada) {
-    try { PV_POP.location.replace(url); PV_POP.focus(); return; } catch (e) { /* lanjut ke window.open bernama */ }
-  }
-  var lebar = Math.min(760, Math.round(screen.availWidth * 0.5));
-  var fitur = 'popup=yes,width=' + lebar + ',height=' + screen.availHeight + ',left=' + ((screen.availLeft || 0) + screen.availWidth - lebar) + ',top=' + (screen.availTop || 0);
-  // nama tetap 'pratinjauAcuan': bila jendela bernama ini masih ada, browser memakainya ulang, bukan membuat baru
-  // catatan: opener sengaja TIDAK diputus (opener = null), karena itu membuat jendela tidak bisa dipakai ulang
-  PV_POP = window.open(url, 'pratinjauAcuan', fitur);
-  if (!PV_POP) { banner('Browser memblokir jendela baru. Izinkan pop-up untuk situs ini, lalu klik tautannya lagi.'); return; }
-  try { PV_POP.focus(); } catch (e) { /* abaikan */ }
-}
-function pvPanelBuka(url, judul) {              // hanya untuk situs yang mengizinkan ditampilkan di dalam halaman lain
-  var p = pvPanel();
-  p.hidden = false; document.body.classList.add('pv-buka');
-  $('#pvJudul').textContent = judul || url; $('#pvJudul').title = judul || url;
-  $('#pvLuar').href = url;
-  $('#pvFrame').src = url;
-}
-function pasangPratinjau() {
-  document.addEventListener('click', function (e) {
-    var a = e.target.closest && e.target.closest('a[data-pv]');
-    if (a) {
-      if (e.ctrlKey || e.metaKey || e.button !== 0) return;       // tab baru seperti biasa
-      e.preventDefault();
-      if (e.shiftKey) pvPanelBuka(a.dataset.pv, a.dataset.pvj);
-      else { pvTutup(); pvJendela(a.dataset.pv); }
+    STATE.lastTenderPayload = tmPayload;
+    const res = await apiPost("/api/products/match-tender", tmPayload);
+    const items = res.items || [];
+    if (!items.length) {
+      wrap.innerHTML = `<div class="empty-state">Tidak ada produk yang cocok dengan kategori dan filter ini.</div>`;
       return;
     }
-    var b = e.target.closest && e.target.closest('button');
-    if (!b) return;
-    if (b.matches('[data-pv-tutup]')) pvTutup();
-    else if (b.matches('[data-pv-jendela]')) { var u = $('#pvLuar').href; pvTutup(); pvJendela(u); }
-  });
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && document.body.classList.contains('pv-buka') && !document.querySelector('dialog[open]')) pvTutup();
-  });
+    const fl = res.filters || {};
+    const flAktif = [fl.pdn && "PDN", fl.import && "Import", fl.verified && "Verified", fl.only_brand && "Bermerek + NIE/SKP-IP", fl.min_tkdn != null && `TKDN ≥ ${fl.min_tkdn}%`].filter(Boolean);
+    const os_ = res.offer_summary || {};
+    const infoOffer = res.internal_offer
+      ? `<div style="margin:0 0 8px;">Penawaran internal <b>${fmtIDR(res.internal_offer)}</b>: <span class="badge badge-green">Menang ${os_.menang || 0}</span> <span class="badge badge-red">Kalah ${os_.kalah || 0}</span>${os_.seri ? ` <span class="badge badge-gray">Seri ${os_.seri}</span>` : ""} <span class="muted">(dari semua produk yang lolos filter)</span></div>`
+      : "";
+    const infoFilter = infoOffer + `<div class="muted" style="margin:0 0 8px;">Filter aktif: <b>${flAktif.length ? esc(flAktif.join(", ")) : "tidak ada"}</b>${(res.exclude_terms || []).length ? ` · Dikecualikan: <b>${esc(res.exclude_terms.join(", "))}</b>` : ""} · ${res.total_after_filter ?? items.length} produk lolos filter, lalu diurutkan berdasarkan kecocokan spesifikasi.
+      <span style="margin-left:10px;display:inline-flex;gap:6px;vertical-align:middle;">
+        <button type="button" class="btn btn-outline btn-sm" onclick="downloadTenderExport('xlsx')">Export Excel (Rincian)</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="downloadTenderExport('xlsx_matriks')" title="Format Matriks Kajian E-Purchasing: satu kolom per produk (penyedia, merk, stok, deskripsi, AKD, harga inc PPN)">Export Excel (Matriks Kajian)</button>
+        <span class="muted" title="Jumlah produk teratas (kolom) pada Matriks Kajian">Top <input type="number" id="tmMatrixTop" value="10" min="1" max="30" style="width:56px;" /></span>
+        <button type="button" class="btn btn-outline btn-sm" onclick="downloadTenderExport('pdf')">Export PDF</button>
+      </span></div>`;
+    wrap.innerHTML = infoFilter + `<div class="table-wrap"><table>
+      <thead><tr><th>Skor Cocok</th><th>Produk & Rincian Spesifikasi</th><th>Penyedia</th><th>Harga</th><th>Kata Kunci Cocok</th><th>Aksi</th></tr></thead>
+      <tbody>
+        ${items.slice(0, 50).map((r) => `<tr>
+          <td><span class="badge ${r.match_pct >= 70 ? "badge-green" : r.match_pct > 0 ? "badge-yellow" : "badge-gray"}">${r.match_count}/${r.total_terms} (${r.match_pct}%)</span></td>
+          <td><b>${highlightTerms(r.name, r.matched_terms)}</b><div class="muted" style="margin-top:4px;max-width:440px;">${highlightTerms((r.spec_preview || "-").slice(0, 220), r.matched_terms)}</div></td>
+          <td>${esc(r.seller_name)}<div class="muted">${esc(r.brand || "-")}${r.tkdn != null ? ` · TKDN ${esc(r.tkdn)}%` : ""}<br>NIE/SKP-IP: ${esc(r.nie || "-")} / ${esc(r.skp_ip || "-")}</div></td>
+          <td style="white-space:nowrap;"><b>${fmtIDR(r.price)}</b>${r.price_diff_abs != null ? `<div class="muted">Selisih ke SPH: ${fmtIDR(r.price_diff_abs)}</div>` : ""}${
+            r.offer_status === "MENANG" ? `<div style="margin-top:4px;padding:3px 6px;border-radius:6px;background:#DCFCE7;color:#166534;font-weight:600;font-size:12px;">Menang · lebih murah ${fmtIDR(Math.abs(r.offer_diff))}</div>`
+            : r.offer_status === "KALAH" ? `<div style="margin-top:4px;padding:3px 6px;border-radius:6px;background:#FEE2E2;color:#991B1B;font-weight:600;font-size:12px;">Kalah · kompetitor lebih murah ${fmtIDR(Math.abs(r.offer_diff))}</div>`
+            : r.offer_status === "SERI" ? `<div style="margin-top:4px;padding:3px 6px;border-radius:6px;background:#F1F5F9;color:#334155;font-weight:600;font-size:12px;">Seri · harga sama</div>` : ""}</td>
+          <td>${(r.matched_terms || []).map((t) => `<span class="badge badge-green" style="margin:2px;">${esc(t)}</span>`).join("") || `<span class="muted">-</span>`}</td>
+          <td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick='openProductModal("${esc(r.product_id)}", ${JSON.stringify(r.matched_terms || [])})'>Details</button></td>
+        </tr>`).join("")}
+      </tbody>
+    </table></div>`;
+  } catch (e) {
+    wrap.innerHTML = `<div class="badge badge-red">${esc(e.message)}</div>`;
+  }
 }
 
-/* ---------------- petunjuk (hint) saat kursor disorot ---------------- */
-var H_ID = {
-  btnBagikan: 'Buat tautan khusus berisi data sesuai pilihan Anda. Penerima hanya menerima data di dalam pilihan itu.',
-  btnExcel: 'Unduh data yang sedang tampil (sesuai filter) sebagai Excel: ringkasan produk dan data rinci beserta tautan ke RAB.',
-  btnKeluar: 'Keluar dari mode internal.',
-  btnReset: 'Kembalikan semua filter dan golongan harga ke pengaturan awal.',
-  lencanaMode: 'Mode yang sedang dipakai. Internal: lengkap dengan perbandingan produk kami. Data bagikan: hanya data pada tautan ini.',
-  cari: 'Cari berdasarkan nama produk (baku maupun nama asal di RAB) atau nama RS.',
-  gap: 'Tampilkan hanya produk baku yang belum punya padanan di katalog produk kami.',
-  urut: 'Urutan daftar produk.',
-  edges: 'Batas golongan harga dalam juta rupiah, dipisah koma. Mengetik di sini otomatis beralih ke mode Manual.',
-  gInfo: 'Penjelasan cara batas golongan harga ditentukan saat ini.',
-  sandi: 'Sandi mode internal.',
-  btnMasuk: 'Masuk ke mode internal.',
-  bgLabel: 'Nama tautan agar mudah Anda kenali kembali. Tidak terlihat oleh penerima.',
-  bgHari: 'Lama tautan berlaku. Setelah itu tautan otomatis tidak bisa dibuka.',
-  bgPakaiFilter: 'Salin pilihan filter yang sedang aktif ke cakupan tautan ini.',
-  bgBuat: 'Buat tautan. Data di luar cakupan tidak pernah dikirim ke penerima.',
-  bgTutup: 'Tutup jendela ini.',
-  bgUrl: 'Tautan yang bisa Anda kirim ke penerima.',
-  sumber: 'Sumber data dan waktu pembaruan terakhir.',
-  ringkas: 'Ringkasan data sesuai filter yang aktif.',
-  chipAktif: 'Filter yang sedang aktif.'
-};
-var H_SEL = [
-  ['.tab button[data-tab=produk]', 'Daftar produk baku: jumlah RS, sebaran harga, dan golongan harga.'],
-  ['.tab button[data-tab=ruangan]', 'Dikelompokkan per ruangan: produk apa yang diusulkan di tiap ruangan.'],
-  ['.tab button[data-tab=data]', 'Seluruh baris usulan secara rinci, lengkap dengan sumber RAB.'],
-  ['.tab button[data-tab=peluang]', 'Perbandingan dengan produk kami: ada pasar atau tidak, dan perkiraan besar peluangnya.'],
-  ['input[name=jenis][value="Alat Kesehatan"]', 'Tampilkan usulan alat kesehatan.', 1],
-  ['input[name=jenis][value=Sarana]', 'Tampilkan usulan sarana dan prasarana.', 1],
-  ['input[name=ukur][value=usulan]', 'Sebaran golongan dihitung per baris usulan RS.', 1],
-  ['input[name=ukur][value=unit]', 'Sebaran golongan dihitung per unit barang (qty).', 1],
-  ['input[name=pajak][value=pajak]', 'Harga produk kami yang dipakai sudah termasuk pajak.', 1],
-  ['input[name=pajak][value=dpp]', 'Harga produk kami yang dipakai sebelum pajak (DPP).', 1],
-  ['input[name=gmode][value=auto]', 'Batas golongan dihitung otomatis dari sebaran harga data yang tampil. Ikut berubah saat filter atau produk berubah.', 1],
-  ['input[name=gmode][value=produk]', 'Batas golongan mengikuti harga produk kami (dari spreadsheet katalog), jadi terlihat usulan yang di atas atau di bawah harga kami.', 1],
-  ['input[name=gmode][value=manual]', 'Tulis sendiri batas golongan harga.', 1],
-  ['#presetG .chip', 'Isi batas golongan dengan contoh ini (beralih ke Manual).'],
-  ['#filter legend', 'Pengelompokan pada panel filter.'],
-  ['.dd-isi [data-ddcari]', 'Ketik untuk mempersempit daftar pilihan.'],
-  ['.dd-isi [data-ddsemua]', 'Centang semua pilihan yang sedang tampil pada daftar ini.'],
-  ['.dd-isi [data-ddkosong]', 'Hapus semua centang. Tanpa centang berarti semua data ikut.'],
-  ['.dd-isi .n', 'Jumlah usulan pada pilihan ini (mengikuti filter lain).'],
-  ['.kartu.s-ada', 'Produk kami yang pasarnya ada: RS terjangkau mencapai batas minimal.'],
-  ['.kartu.s-kecil', 'Ada usulan terjangkau, tetapi jumlah RS-nya di bawah batas minimal.'],
-  ['.kartu.s-mahal', 'Ada usulan, tetapi anggarannya di bawah harga kami (di luar toleransi).'],
-  ['.kartu.s-tidak', 'Tidak ada usulan RS yang cocok dengan produk ini pada filter saat ini.'],
-  ['.pil.s-ada', 'Ada pasar: jumlah RS terjangkau memenuhi batas minimal.'],
-  ['.pil.s-kecil', 'Pasar kecil: ada RS terjangkau, tapi jumlahnya di bawah batas minimal.'],
-  ['.pil.s-mahal', 'Anggaran RS di bawah harga kami, di luar toleransi harga.'],
-  ['.pil.s-tidak', 'Tidak ada usulan RS yang cocok dengan produk ini.'],
-  ['.baris-produk > summary', 'Klik untuk membuka rincian produk ini.'],
-  ['.ruang > summary', 'Klik untuk membuka daftar produk di ruangan ini.'],
-  ['.lencana', 'Jumlah produk kami yang cocok dengan produk baku ini.'],
-  ['.tag', 'Keterangan tambahan.'],
-  ['.pin', 'Harga produk kami pada golongan ini.'],
-  ['.tangga:not(.besar) .k', 'Jumlah usulan pada golongan harga ini.'],
-  ['.label-tangga span', 'Rentang golongan harga (juta rupiah).'],
-  ['.rentang', 'Harga satuan terendah sampai tertinggi, dan harga tengah (median).'],
-  ['button.x', 'Lepas produk ini dari pemetaan produk baku.'],
-  ['[data-tambah]', 'Pilih produk kami untuk dipasangkan dengan produk baku ini. Tersimpan di sheet Peta_Banding.'],
-  ['[data-lainnya]', 'Tampilkan atau sembunyikan produk kami lainnya yang cocok.'],
-  ['.tombol-rab:not(.nonaktif)', 'Buka file RAB asli di Google Drive (perlu izin akses).'],
-  ['[data-auto]', 'Hapus pilihan manual dan kembali ke pencocokan otomatis.'],
-  ['[data-khusus]', 'Batas golongan khusus untuk produk ini saja (juta rupiah). Kosongkan untuk memakai golongan umum.'],
-  ['[data-hapus-khusus]', 'Kembali memakai golongan umum untuk produk ini.'],
-  ['[data-par=tol]', 'Usulan RS dianggap terjangkau bila harganya minimal harga kami dikurangi persen ini.'],
-  ['[data-par=tinggi]', 'Persentase usulan yang anggarannya cukup agar peluang dinilai Tinggi (selain syarat jumlah RS).'],
-  ['#cariKel', 'Ketik nama produk kami, mis. fox pro. Petunjuk muncul saat mengetik.'],
-  ['[data-koreksi=KOREKSI]', 'Pindahkan usulan ini ke produk kami yang Anda ketik di sebelahnya.'],
-  ['[data-koreksi=VALID]', 'Tandai bahwa usulan ini memang termasuk keluarga ini.'],
-  ['[data-koreksi=BUKAN]', 'Usulan ini bukan produk kami. Keluarkan dari hitungan.'],
-  ['[data-koreksi=HAPUS]', 'Batalkan koreksi dan kembali ke pencocokan otomatis.'],
-  ['[data-kel-tambah]', 'Masukkan produk yang diketik ke keluarga ini.'],
-  ['[data-kel-keluar]', 'Pisahkan varian ini menjadi keluarga sendiri.'],
-  ['[data-kel-auto]', 'Kembali ke pengelompokan otomatis untuk produk ini.'],
-  ['[data-lain]', 'Tampilkan atau sembunyikan sisanya.'],
-  ['[data-pres]', 'Tampilkan halaman tanpa panel filter dan tombol kerja, cocok untuk presentasi.'],
-  ['[data-cetak]', 'Cetak halaman ini atau simpan sebagai PDF lewat dialog cetak browser.'],
-  ['#pilihHal', 'Ketik nama produk kami lalu pilih dari petunjuk untuk berpindah halaman.'],
-  ['[data-par=minrs]', 'Jumlah RS terjangkau minimal agar produk dianggap punya pasar.'],
-  ['[data-par=ps]', 'Urutan daftar produk kami.'],
-  ['.cat-asumsi', 'Cara membaca angka peluang.'],
-  ['.btn.lanjut', 'Tampilkan baris berikutnya.'],
-  ['.pv-luar', 'Buka di tab baru.'],
-  ['[data-bgjenis]', 'Jenis data yang ikut dibagikan.', 1],
-  ['[data-bgsalin]', 'Salin tautan ini ke papan klip.'],
-  ['[data-bgcabut]', 'Matikan tautan ini sekarang juga.'],
-  ['.status-t', 'Status tautan: AKTIF bisa dibuka, KADALUARSA sudah lewat masa berlaku, CABUT dimatikan.'],
-  ['[data-salin]', 'Salin tautan.'],
-  ['#dlgBagikan .dd summary', 'Pilih cakupan data yang dibagikan. Tidak ada yang dicentang berarti semua isi dimensi ini ikut terkirim.'],
-  ['#filter .dd summary', 'Pilih satu atau lebih. Tidak ada yang dicentang berarti semua.'],
-  ['.filter-lipat > summary', 'Buka atau tutup panel filter.'],
-  ['.galat', 'Pesan kesalahan.'],
-  ['.banner', 'Informasi untuk Anda.']
-];
-var H_TEKS = {
-  'RS': 'Jumlah satuan kerja / rumah sakit.', 'Provinsi': 'Provinsi RS pengusul.', 'Ruangan': 'Ruangan penempatan alat menurut RAB, sudah dibakukan.',
-  'Produk': 'Nama produk baku (nama asal di RAB tertulis kecil di bawahnya).', 'Qty': 'Jumlah barang yang diusulkan beserta satuannya.',
-  'Harga satuan': 'Harga per satuan menurut RAB.', 'Total': 'Qty × harga satuan.', 'Golongan': 'Golongan harga untuk harga satuan ini.',
-  'Penyedia acuan': 'Penyedia dan produk acuan di e-katalog yang dipakai RS sebagai dasar harga. Klik untuk membuka.',
-  'Sumber RAB': 'File RAB asal data. Klik kode RAB untuk membuka file (perlu izin akses). Di bawahnya posisi tab dan baris.',
-  'Unit': 'Total unit barang yang diusulkan.', 'Harga tengah': 'Nilai tengah (median) harga satuan.', 'Total nilai': 'Jumlah Qty × harga satuan semua usulan.',
-  'Produk baku': 'Nama produk yang sudah diseragamkan dari berbagai penulisan di RAB.', 'Harga': 'Harga satuan produk kami.',
-  'Produk kami': 'Produk kami yang cocok dengan produk baku atau permintaan ini.', 'Harga kami': 'Harga produk kami dari spreadsheet katalog.',
-  'Keluarga produk kami': 'Produk kami dengan nama dasar sama; bedanya aksesori (+ trolley, + UPS, + probe).', 'Harga varian': 'Harga varian kami, termurah sampai termahal.',
-  'RS yang cukup': 'RS yang anggarannya cukup untuk salah satu varian kami (dengan toleransi) / seluruh RS yang mengusulkan.',
-  'Usulan yang cukup': 'Usulan yang anggarannya cukup / seluruh usulan yang cocok.', 'Median anggaran': 'Nilai tengah harga satuan yang dianggarkan RS.',
-  'Peluang': 'Indeks dari bukti di data RAB (jumlah RS dan persentase usulan yang cukup). Bukan probabilitas menang: data ini tidak memuat hasil tender.',
-  'Usulan': 'Jumlah baris usulan.', 'Status': 'Penilaian pasar untuk keluarga ini.',
-  'Usulan RS ≥ harga kami': 'Berapa usulan RS yang anggarannya sama dengan atau di atas harga kami.',
-  'Harga usulan tertinggi': 'Harga satuan tertinggi yang diusulkan RS tersebut.', 'Harga min – tengah – maks': 'Harga satuan terendah, tengah (median), dan tertinggi.'
-};
-var H_RINGKAS = { 'RS': 'Jumlah satuan kerja / RS yang mengusulkan sesuai filter.', 'provinsi': 'Jumlah provinsi pada data ini.', 'produk baku': 'Jumlah produk baku berbeda.',
-  'usulan': 'Jumlah baris usulan.', 'unit': 'Total unit barang yang diusulkan.', 'total nilai': 'Jumlah Qty × harga satuan seluruh usulan.' };
-function tandai(el, t) {
-  if (!el || !t || el.getAttribute('title')) return;
-  el.setAttribute('title', t);
-  var lb = el.type === 'checkbox' || el.type === 'radio' ? el.closest('label') : null;
-  if (lb && !lb.getAttribute('title')) lb.setAttribute('title', t);
-}
-function labelTabel() {        // di HP tiap baris tabel tampil sebagai kartu; judul kolom ditempel ke tiap sel
-  $$('table.tabel:not(.tabel-banding), table.banding').forEach(function (t) {
-    var judul = $$('thead th', t).map(function (th) { return th.textContent.trim(); });
-    $$('tbody tr', t).forEach(function (tr) {
-      $$('td', tr).forEach(function (td, i) { td.setAttribute('data-label', judul[i] || ''); });
+async function downloadTenderExport(fmt) {
+  const payload = STATE.lastTenderPayload;
+  if (!payload) return showToast("Jalankan pencarian Tender Spec Matcher dulu", "error");
+  try {
+    showToast(`Menyiapkan ${fmt.toUpperCase()}...`, "success");
+    const resp = await fetch("/api/products/match-tender/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...payload, format: fmt,
+        top: fmt === "xlsx_matriks" ? Math.max(1, Math.min(30, parseInt(document.getElementById("tmMatrixTop")?.value) || 10)) : 100,
+      }),
     });
-  });
-}
-/* hint untuk seluruh isi tab Peluang (daftar, perbandingan, halaman produk) */
-var H_PEL = {
-  th: {
-    'Ukuran': 'Ukuran yang dibandingkan antarproduk.', 'Produk kompetitor': 'Produk kompetitor yang dijadikan acuan harga oleh RS (dari kolom Link di RAB).',
-    'Penyedia': 'Penyedia / merek kompetitor yang tertulis di RAB atau tautan e-katalog.', 'Harga tengah di RAB': 'Nilai tengah anggaran RS yang mengacu ke produk atau penyedia ini. Bukan harga resmi mereka.',
-    'Paling sering untuk produk baku': 'Produk baku yang paling sering diacu dengan produk kompetitor ini.', 'Produk berbeda': 'Jumlah produk baku berbeda yang diacu ke penyedia ini.',
-    'Varian (nama internal)': 'Nama internal varian produk kami dalam keluarga ini.', 'Usulan paling cocok': 'Jumlah usulan yang paling pas dengan varian ini (varian termahal yang anggarannya masih cukup).',
-    'Sebaran': 'Porsi usulan menurut golongan harga untuk varian ini.', 'Penyedia / produk acuan': 'Penyedia atau produk acuan di RAB yang dibandingkan dengan harga kami.',
-    'Selisih': 'Harga kami dibanding harga tengah acuan di RAB: negatif berarti kami lebih murah.', 'Unit usulan yang cukup': 'Jumlah unit pada usulan yang anggarannya cukup untuk produk kami.',
-    'RS dan nama usulan': 'Rumah sakit pengusul dan nama usulan seperti di RAB (setelah dibakukan).', 'Produk acuan (e-katalog)': 'Produk acuan e-katalog yang tertulis pada usulan ini.',
-    'Koreksi': 'Periksa usulan ini: tandai benar, pindahkan ke produk lain, atau keluarkan dari hitungan.', 'Pantauan': 'Apakah penyedia ini sudah ada di daftar kompetitor yang dipantau.'
-  },
-  label: {
-    'Cari produk kami': 'Ketik nama produk kami untuk menyaring daftar.', 'Jenis barang': 'Tampilkan satu jenis barang saja, mis. Patient monitor atau Syringe pump.',
-    'Toleransi harga': 'Usulan RS dianggap terjangkau bila harganya minimal harga kami dikurangi persen ini.', 'Minimal RS': 'Jumlah RS terjangkau minimal agar produk dianggap punya pasar.',
-    'Usulan yang cukup untuk peluang tinggi': 'Persentase usulan yang anggarannya cukup agar peluang dinilai Tinggi (selain syarat jumlah RS).',
-    'Urutkan': 'Urutan daftar produk kami.', 'Pindah ke produk lain': 'Ketik nama produk kami lalu pilih dari petunjuk untuk berpindah halaman.'
-  },
-  ukuran: {
-    'Harga kami': 'Harga varian kami (termurah sampai termahal) pada keluarga ini.', 'Varian / stok': 'Jumlah varian dalam keluarga dan total stok.',
-    'Permintaan (RS / usulan)': 'Jumlah RS dan jumlah usulan yang cocok dengan produk ini. Makin banyak, makin besar permintaan.',
-    'RS yang anggarannya cukup': 'RS yang anggarannya cukup untuk salah satu varian kami (dengan toleransi).',
-    'Kecocokan harga (usulan cukup)': 'Persentase usulan yang anggarannya cukup untuk harga kami.',
-    'Median anggaran dibanding harga termurah': 'Nilai tengah anggaran RS dibanding harga varian termurah kami. Di atas 100% berarti anggaran umumnya cukup.',
-    'Unit yang cukup': 'Total unit pada usulan yang anggarannya cukup.', 'Potensi nilai': 'Unit yang cukup × harga kami. Perkiraan nilai peluang, bukan jaminan penjualan.',
-    'Usulan sudah diperiksa': 'Usulan yang sudah Anda tandai benar atau dipindahkan. Makin banyak, makin bisa dipercaya angkanya.',
-    'Peluang': 'Indeks dari bukti di data RAB, bukan probabilitas menang.'
-  },
-  kpi: {
-    'RS yang anggarannya cukup': 'RS yang anggarannya cukup untuk salah satu varian kami / seluruh RS yang mengusulkan.', 'Usulan yang cukup': 'Usulan yang anggarannya cukup / seluruh usulan yang cocok.',
-    'Unit usulan yang cukup': 'Total unit pada usulan yang anggarannya cukup.', 'Median anggaran RS': 'Nilai tengah harga satuan yang dianggarkan RS.',
-    'Potensi nilai': 'Unit yang cukup × harga kami. Perkiraan, bukan jaminan penjualan.', 'Harga produk kami': 'Harga varian termurah kami (sesuai pilihan pajak di filter).'
-  },
-  judul: [
-    ['Produk kompetitor yang paling sering', 'Produk kompetitor yang paling sering dijadikan acuan harga oleh RS pada filter ini.'],
-    ['Penyedia kompetitor yang paling sering', 'Penyedia kompetitor yang paling sering dijadikan acuan oleh RS.'],
-    ['Permintaan yang belum ada produk kami', 'Produk baku yang diusulkan RS tetapi belum cocok dengan produk kami. Pasangkan bila sebenarnya ada.'],
-    ['Varian dan sebaran', 'Varian produk kami dalam keluarga ini dan sebaran anggaran RS terhadap harganya.'],
-    ['Posisi anggaran', 'Letak anggaran RS terhadap harga kami, beserta saran harga.'],
-    ['Harga kami dibanding', 'Harga kami dibanding harga tengah anggaran RS yang mengacu ke penyedia lain.'],
-    ['Produk baku yang cocok', 'Produk baku di RAB yang dicocokkan ke keluarga ini.'], ['Provinsi dengan potensi', 'Provinsi dengan unit usulan yang cukup terbanyak.'],
-    ['RS dengan usulan yang cukup', 'RS yang anggarannya cukup untuk produk kami, dengan tautan ke RAB asalnya.'], ['Periksa usulan', 'Periksa apakah tiap usulan memang cocok dengan produk ini, lalu koreksi bila keliru.']
-  ],
-  li: [
-    ['Sebaran anggaran RS', 'Sebaran harga satuan yang dianggarkan RS: kuartil bawah, median, dan kuartil atas.'], ['Posisi:', 'Letak median anggaran terhadap harga varian termurah kami.'],
-    ['Sebaiknya berapa', 'Saran harga dari hitungan data RAB tanpa toleransi. Bukan jaminan menang.']
-  ]
-};
-function hintPeluang() {
-  var p = $('#panel'); if (!p || S.tab !== 'peluang') return;
-  var teks = function (e) { return e.textContent.replace(/\s+/g, ' ').trim(); };
-  var awalan = function (t, daftar) { for (var i = 0; i < daftar.length; i++) if (t.indexOf(daftar[i][0]) === 0) return daftar[i][1]; return ''; };
-  $$('th', p).forEach(function (e) { tandai(e, H_PEL.th[teks(e)]); });
-  $$('label', p).forEach(function (e) {
-    var t = teks(e), k = Object.keys(H_PEL.label).filter(function (x) { return t.indexOf(x) === 0; })[0];
-    if (!k) return; tandai(e, H_PEL.label[k]); $$('input:not([type=checkbox]), select', e).forEach(function (c) { tandai(c, H_PEL.label[k]); });
-  });
-  $$('.tabel-banding tbody tr', p).forEach(function (tr) {
-    var c = tr.children, h = H_PEL.ukuran[teks(c[0])];
-    for (var i = 0; i < c.length; i++) tandai(c[i], i === 0 ? h : (c[i].classList.contains('terbaik') ? 'Tertinggi di baris ini. ' : '') + (h || ''));
-  });
-  $$('.kpi-h', p).forEach(function (e) { var sp = e.querySelector('span'); if (sp) tandai(e, H_PEL.kpi[teks(sp)]); });
-  $$('h2, h3', p).forEach(function (e) { tandai(e, e.tagName === 'H2' ? 'Nama keluarga produk kami yang sedang dibuka.' : awalan(teks(e), H_PEL.judul)); });
-  $$('li', p).forEach(function (e) { tandai(e, awalan(teks(e), H_PEL.li)); });
-  tandai($('#panel .bar-banding > span'), 'Jumlah produk yang dipilih untuk dibandingkan (2–4, sejenis).');
-  $$('[data-lihat-banding]', p).forEach(function (e) { tandai(e, 'Tampilkan atau tutup tabel perbandingan produk yang dicentang.'); });
-  $$('[data-kosong-banding]', p).forEach(function (e) { tandai(e, 'Hapus semua centang perbandingan.'); });
-  $$('.tabel-banding th [data-halaman]', p).forEach(function (e) { tandai(e, 'Buka halaman produk ini.'); });
-  $$('[data-kembali]', p).forEach(function (e) { tandai(e, 'Kembali ke daftar peluang, posisi gulir tetap.'); });
-  $$('[data-pasang-in]', p).forEach(function (e) { tandai(e, 'Ketik nama produk kami yang sebenarnya cocok dengan permintaan ini, lalu pilih dari petunjuk.'); });
-  $$('[data-pasang]', p).forEach(function (e) { tandai(e, 'Pasangkan permintaan ini ke produk kami yang dipilih. Tersimpan di sheet Peta_Banding.'); });
-  $$('[data-kel-in]', p).forEach(function (e) { tandai(e, 'Ketik nama produk kami untuk ditambahkan ke keluarga ini.'); });
-  $$('[data-koreksi-in]', p).forEach(function (e) { tandai(e, 'Ketik produk kami yang benar untuk usulan ini, lalu klik Pindahkan.'); });
-  $$('.jalur', p).forEach(function (e) { tandai(e, 'Batang hijau: porsi usulan pada varian ini. Batang kuning: usulan di bawah varian termurah.'); });
-  $$('.hal-kepala .hal-pil', p).forEach(function (e) { tandai(e, 'Penilaian peluang dan ukuran pasar untuk produk ini.'); });
-  $$('td', p).forEach(function (e) { var l = e.getAttribute('data-label'); if (l) tandai(e, H_TEKS[l] || H_PEL.th[l] || l); });   // sisa sel tabel: pakai arti kolomnya
-  $$('.kepala-peluang span', p).forEach(function (e) { tandai(e, H_TEKS[teks(e)] || H_PEL.th[teks(e)]); });
-  $$('.baris-peluang .nama small', p).forEach(function (e) { tandai(e, 'Jenis barang, jumlah varian, dan total stok keluarga produk ini.'); });
-}
-function pasangHint() {
-  labelTabel();
-  Object.keys(H_ID).forEach(function (k) { tandai(document.getElementById(k), H_ID[k]); });
-  H_SEL.forEach(function (h) { $$(h[0]).forEach(function (el) { tandai(el, h[1]); if (h[2]) { var lb = el.closest('label'); if (lb) tandai(lb, h[1]); } }); });
-  $$('th, .kepala-produk span, .kepala-peluang span').forEach(function (el) {
-    var t = el.textContent.replace(/\s+/g, ' ').trim();
-    tandai(el, H_TEKS[t] || (t.indexOf('Sebaran per golongan') === 0 ? 'Jumlah usulan pada tiap golongan harga. Tinggi batang menunjukkan jumlahnya; arahkan kursor ke batang untuk angka pastinya.' : ''));
-  });
-  $$('#ringkas div').forEach(function (el) { var sp = el.querySelector('span'); if (sp) tandai(el, H_RINGKAS[sp.textContent.trim()]); });
-  $$('.chip-aktif .c').forEach(function (el) { tandai(el, 'Filter aktif: ' + el.textContent); });
-  $$('.statistik div').forEach(function (el) { tandai(el, 'Ringkasan produk ini pada filter yang aktif.'); });
-  $$('[data-dd]').forEach(function (h) { var k = (h.dataset.dd || '').split('.')[1]; tandai($('summary', h), 'Pilih ' + (DDJ[k] || '').toLowerCase() + '. Tidak ada yang dicentang berarti semua.'); });
-  $$('button.k[aria-label]').forEach(function (el) { tandai(el, el.getAttribute('aria-label')); });
-  hintPeluang();
+    if (!resp.ok) {
+      let msg = `Export gagal (${resp.status})`;
+      try { msg = (await resp.json()).detail || msg; } catch (_) {}
+      throw new Error(msg);
+    }
+    const blob = await resp.blob();
+    const cd = resp.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename="?([^";]+)"?/);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : `tender_spec_matcher.${fmt === "pdf" ? "pdf" : "xlsx"}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) {
+    showToast(e.message, "error");
+  }
 }
 
-/* ---------------- mulai ---------------- */
-function tampilMasuk(pesan) {
-  document.body.classList.add('menunggu');
-  $('#sumber').textContent = 'Mode internal. Masuk untuk melihat data.';
-  var g = $('#galatMasuk'); g.textContent = pesan || ''; g.hidden = !pesan;
-  var d = $('#dlgMasuk'); if (!d.open) d.showModal();
-  $('#sandi').focus();
+function getSelectedSearchProfileName() {
+  if (STATE.searchState.mode !== "category") return "";
+  const sel = document.getElementById("srchProfileId");
+  if (!sel || !sel.selectedOptions.length) return "";
+  return sel.selectedOptions[0].dataset.name || "";
 }
-function pasangData(j) {
-  DATA = normData(j);
-  ADA_JENIS = uniq(DATA.map(function (r) { return r.jenis; }));
-  if (ADA_JENIS.indexOf(S.jenis) < 0) S.jenis = ADA_JENIS[0] || S.jenis;
-  REV = null; cacheMatch = {};
+
+function switchSearchMode(mode) {
+  STATE.searchState.mode = mode;
+  document.getElementById("tabModeCat").classList.toggle("active", mode === "category");
+  document.getElementById("tabModeFree").classList.toggle("active", mode === "free");
+  document.getElementById("tabModeTender").classList.toggle("active", mode === "tender");
+  document.getElementById("searchCatBox").classList.toggle("hidden", mode !== "category");
+  document.getElementById("searchFreeBox").classList.toggle("hidden", mode !== "free");
+  document.getElementById("searchTenderBox").classList.toggle("hidden", mode !== "tender");
+  document.getElementById("searchScrapeFilters").classList.toggle("hidden", mode === "tender");
+  document.getElementById("resultsToolbar").classList.toggle("hidden", mode === "tender");
+  if (mode === "category" && STATE.searchState.profileDirty) {
+    // kategori diganti di Tender Spec Matcher: tampilkan produk kategori yang sama
+    STATE.searchState.profileDirty = false;
+    if (!STATE.searchState.session_id) {
+      STATE.searchState.page = 1;
+      loadSearchResults().catch(() => {});
+    }
+  }
 }
-function tampilkan() {
-  document.body.classList.remove('menunggu');
-  $$('#filter [data-dd]').forEach(ddBangun);
-  $$('#dlgBagikan [data-dd]').forEach(ddBangun);
-  banner('');
-  render();
+
+async function loadSearchResults() {
+  const qs = new URLSearchParams({
+    page: STATE.searchState.page,
+    page_size: STATE.searchState.page_size,
+    sort_by: STATE.searchState.sort_by,
+    sort_dir: STATE.searchState.sort_dir,
+  });
+  const q = document.getElementById("tblQuickSearch")?.value.trim() || "";
+  if (q) qs.set("q", q);
+  if (STATE.searchState.session_id) qs.set("session_id", STATE.searchState.session_id);
+  const profName = getSelectedSearchProfileName();
+  if (profName && !STATE.searchState.session_id && STATE.searchState.mode === "category") {
+    qs.set("profile_name", profName);
+  }
+  const specSt = document.getElementById("fltSpecStatus")?.value || "";
+  if (specSt) qs.set("spec_status", specSt);
+  const minP = parseDots(document.getElementById("fltMinPrice")?.value);
+  if (minP !== null) qs.set("min_price", minP);
+  const maxP = parseDots(document.getElementById("fltMaxPrice")?.value);
+  if (maxP !== null) qs.set("max_price", maxP);
+  const br = document.getElementById("fltBrand")?.value.trim();
+  if (br) qs.set("brand", br);
+  const prv = document.getElementById("fltProvider")?.value.trim();
+  if (prv) qs.set("provider", prv);
+  if (document.getElementById("fltBranded")?.checked) qs.set("only_brand", "true");
+  if (STATE.searchState.qAll && STATE.searchState.mode === "free") qs.set("q_all", STATE.searchState.qAll);
+  if (document.getElementById("fltPdn")?.checked) qs.set("label_pdn", "true");
+  if (document.getElementById("fltImport")?.checked) qs.set("label_import", "true");
+  if (document.getElementById("fltVerified")?.checked) qs.set("label_verified", "true");
+  const prov = document.getElementById("fltProvince")?.value.trim();
+  if (prov) qs.set("province", prov);
+  const minT = document.getElementById("fltTkdn")?.value;
+  if (minT) qs.set("min_tkdn", minT);
+
+  const data = await apiGet(`/api/products?${qs.toString()}`);
+  const wrap = document.getElementById("searchResultsWrap");
+  document.getElementById("resultsTitle").textContent = `Hasil Produk Kompetitor (${data.total})`;
+
+  if (!data.items.length) {
+    wrap.innerHTML = `<div class="empty-state"><h4>Belum ada produk ditemukan</h4><p>Klik <b>SEARCH COMPETITORS</b> untuk mengambil data terbaru dari INAPROC atau ubah filter.</p></div>`;
+    return;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(data.total / data.page_size));
+  wrap.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Product Name</th>
+            <th>Brand</th>
+            <th>Provider</th>
+            <th>Location</th>
+            <th>Price</th>
+            <th>TKDN</th>
+            <th>Status</th>
+            <th>Spec Match</th>
+            <th>Updated</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${data.items.map((r) => `
+            <tr>
+              <td><strong>${esc(r.name)}</strong><div class="muted">${esc(r.profile_name)}</div></td>
+              <td>${esc(r.brand || "-")}</td>
+              <td>${esc(r.seller_name || "-")} ${r.is_elitech ? '<span class="badge badge-blue">Internal</span>' : ""}</td>
+              <td>${esc([r.city, r.province].filter(Boolean).join(", ") || "-")}</td>
+              <td style="white-space:nowrap;font-weight:600;">${fmtIDR(r.price)}</td>
+              <td>${r.tkdn != null ? r.tkdn + "%" : "-"}</td>
+              <td><span class="badge ${r.status === "ACTIVE" ? "badge-green" : "badge-gray"}">${esc(r.status || "-")}</span></td>
+              <td>${specBadge(r)}</td>
+              <td style="white-space:nowrap;">${fmtDate(r.last_updated_at)}</td>
+              <td style="white-space:nowrap;">
+                <button class="btn btn-outline btn-sm" onclick="openProductModal('${esc(r.product_id)}')">Details</button>
+                ${r.product_url ? `<a class="btn btn-outline btn-sm" href="${esc(r.product_url)}" target="_blank">INAPROC</a>` : ""}
+              </td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;">
+      <span class="muted">Halaman ${data.page} dari ${totalPages} (Total ${data.total} produk)</span>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-outline btn-sm" ${data.page <= 1 ? "disabled" : ""} onclick="changeSearchPage(${data.page - 1})">Prev</button>
+        <button class="btn btn-outline btn-sm" ${data.page >= totalPages ? "disabled" : ""} onclick="changeSearchPage(${data.page + 1})">Next</button>
+      </div>
+    </div>
+  `;
 }
-function muatInternal() {
-  $('#sumber').textContent = 'Memuat data…';
-  return api('data', { sesi: SESI }).then(function (j) {
-    INT = true;
-    document.body.classList.add('mode-internal');
-    $('#lencanaMode').textContent = 'Internal'; $('#lencanaMode').className = 'mode internal'; $('#lencanaMode').hidden = false;
-    pasangData(j);
-    PRODUK = j.produk || []; PETA = j.peta || {};
-    PROD_BY = {}; PRODUK.forEach(function (p) { PROD_BY[p.nama] = p; }); KOR = {}; KEL = {}; KOMP = {}; KOMP_ADA = false;
-    $('#sumber').textContent = ni.format(DATA.length) + ' usulan, ' + ni.format(PRODUK.length) + ' produk sendiri (harga dan stok langsung dari spreadsheet katalog). Diperbarui ' + new Date(j.diperbarui).toLocaleString('id-ID') + '.';
-    tampilkan();
-    api('koreksi_baca', { sesi: SESI }).then(function (k) {
-      KOR = k.koreksi || {}; KEL = k.keluarga || {};
-      if (S.tab === 'peluang') render();
-    }).catch(function () { /* Apps Script koreksi belum dipasang: fitur koreksi tetap jalan di sesi ini, tanpa penyimpanan */ });
-    api('kompetitor_baca', { sesi: SESI }).then(function (k) {
-      KOMP = {}; (k.daftar || []).forEach(function (x) { KOMP[x.username] = x; }); KOMP_ADA = !!k.ada;
-      if (S.tab === 'peluang') render();
-    }).catch(function () { /* aksi kompetitor_baca belum dipasang atau Sheet kompetitor belum terhubung: kolom Pantauan spy disembunyikan */ });
-  }).catch(galatApi);
+
+function changeSearchPage(p) {
+  STATE.searchState.page = p;
+  loadSearchResults();
 }
-function muatBagikan() {
-  $('#sumber').textContent = 'Memuat data…';
-  api('data_bagikan', { token: TOKEN }).then(function (j) {
-    INT = false; META = j.meta; CAKUPAN = j.cakupan;
-    $('#lencanaMode').textContent = 'Data bagikan'; $('#lencanaMode').hidden = false;
-    pasangData(j);
-    $('#sumber').textContent = (META.label ? META.label + '. ' : '') + ni.format(DATA.length) + ' usulan. Berlaku sampai ' + tgl(META.berlaku) + '.';
-    tampilkan();
-    var batas = FK.filter(function (k) { return CAKUPAN[k] && CAKUPAN[k].length; }).map(function (k) { return DDJ[k] + ': ' + banyak(CAKUPAN[k], 2); });
-    if (batas.length) banner('Data dibatasi untuk ' + batas.join(' · '));
-  }).catch(function (e) { document.body.classList.add('menunggu'); $('#sumber').textContent = ''; banner(e.message); });
+
+// ------------------------------------------------------------------ Product Detail Modal
+// Ringkasan riwayat harga: satu baris saat harga tetap, tanda naik/turun, dan "Lihat riwayat" untuk perubahan.
+function priceHistoryHtml(h, snaps) {
+  if (!h || (!h.current_price && !(snaps || []).length)) return `<div class="muted">Belum ada riwayat harga.</div>`;
+  const cur = h.current_price != null ? h.current_price : (snaps[0] && snaps[0].price);
+  const ch = h.changes || [];
+  const arrow = (a, b) => {
+    const diff = b - a, pct = a ? (diff / a) * 100 : 0;
+    const up = diff > 0;
+    return `<span style="color:${up ? "#DC2626" : "#16A34A"};font-weight:600;">${up ? "▲" : "▼"} ${up ? "+" : "-"}${fmtIDR(Math.abs(diff))} (${up ? "+" : "-"}${Math.abs(pct).toFixed(1).replace(".", ",")}%)</span>`;
+  };
+  const last = ch[0];
+  const status = h.status ? ` <span class="muted">· ${esc(h.status)}</span>` : "";
+  let line;
+  if (last) {
+    line = `<b>${fmtIDR(cur)}</b> ${arrow(last.old_price, last.new_price)} <span class="muted">sejak ${esc(last.change_date)} (sebelumnya ${fmtIDR(last.old_price)})</span>${status}`;
+  } else {
+    line = `<b>${fmtIDR(cur)}</b> <span style="color:#64748B;font-weight:600;">＝ Harga tetap</span> <span class="muted">sejak ${esc(h.first_date || "-")}${h.last_date && h.last_date !== h.first_date ? ` · terakhir dicek ${esc(h.last_date)}` : ""}</span>${status}`;
+  }
+  const rows = ch.map((x) => `<tr><td>${esc(x.change_date)}</td><td>${fmtIDR(x.old_price)} → ${fmtIDR(x.new_price)}</td><td>${arrow(x.old_price, x.new_price)}</td></tr>`).join("");
+  const more = ch.length
+    ? `<details style="margin-top:6px;"><summary style="cursor:pointer;color:var(--primary,#2563EB);">Lihat riwayat perubahan (${ch.length})</summary>
+        <table style="margin-top:6px;"><thead><tr><th>Tanggal berubah</th><th>Harga</th><th>Selisih</th></tr></thead><tbody>${rows}</tbody></table>
+        <div class="muted" style="margin-top:4px;">Pertama tercatat: ${esc(h.first_date || "-")} (${fmtIDR(h.first_price)}). Hanya perubahan harga yang dicatat.</div>
+      </details>`
+    : `<div class="muted" style="margin-top:4px;">Belum pernah berubah sejak pertama tercatat.</div>`;
+  return `<div class="card" style="padding:10px;background:#F8FAFC;">${line}${more}</div>`;
 }
-function mulai() {
-  bacaHash();
-  if (window.matchMedia('(max-width: 700px)').matches) $('.filter-lipat').open = false;
-  pasangEvent();
-  pasangPratinjau();
-  pasangHint();
-  var tunda = null;
-  new MutationObserver(function () { clearTimeout(tunda); tunda = setTimeout(pasangHint, 60); }).observe(document.body, { childList: true, subtree: true });
-  if (!CFG.apiUrl) { banner('apiUrl belum diisi di js/config.js.'); return; }
-  if (TOKEN) { muatBagikan(); return; }
-  SESI = sessionStorage.getItem('rab_sesi');
-  if (SESI) muatInternal(); else tampilMasuk();
+
+async function openProductModal(productId, highlightList = []) {
+  try {
+    const res = await apiGet(`/api/products/${encodeURIComponent(productId)}`);
+    const p = res.product;
+    const ip = res.internal_product;
+    const snaps = res.snapshots || [];
+
+    const html = `
+      <div class="grid-2" style="margin-bottom:14px;">
+        <div>
+          <h4 style="margin-bottom:8px;">${esc(p.name)}</h4>
+          <p class="muted">ID: ${esc(p.product_id)} | Profil: ${esc(p.profile_name)}</p>
+          <table style="margin-top:10px;">
+            <tr><td class="muted">Brand</td><td><b>${esc(p.brand || "-")}</b></td></tr>
+            <tr><td class="muted">Provider</td><td>${esc(p.seller_name || "-")}</td></tr>
+            <tr><td class="muted">Location</td><td>${esc([p.city, p.province].filter(Boolean).join(", ") || "-")}</td></tr>
+            <tr><td class="muted">Price (Excl. Tax)</td><td><b>${fmtIDR(p.price)}</b></td></tr>
+            <tr><td class="muted">Price (Incl. Tax)</td><td>${fmtIDR(p.price_with_tax)}</td></tr>
+            <tr><td class="muted">TKDN / BMP</td><td>${p.tkdn != null ? p.tkdn + "%" : "-"} / ${p.bmp != null ? p.bmp + "%" : "-"}</td></tr>
+            <tr><td class="muted">NIE / SKP-IP</td><td>${esc(p.nie || "-")} / ${esc(p.skp_ip || "-")}</td></tr>
+            <tr><td class="muted">Stock / Sold</td><td>${esc(p.stock_available || "-")} / ${p.unit_sold || 0}</td></tr>
+            <tr><td class="muted">Rating</td><td>${p.rating_avg != null ? p.rating_avg + " (" + p.rating_count + ")" : "-"}</td></tr>
+          </table>
+          ${p.product_url ? `<div style="margin-top:12px;"><a class="btn btn-primary btn-sm" href="${esc(p.product_url)}" target="_blank">Open INAPROC Page</a></div>` : ""}
+        </div>
+        <div>
+          <h4 style="margin-bottom:8px;">Specification Analysis</h4>
+          <p class="muted" style="margin-bottom:8px;">Status otomatis bukan verifikasi teknis final. Anda dapat memverifikasi manual:</p>
+          <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
+            <button class="btn btn-success btn-sm" onclick="verifyProductSpec('${esc(p.product_id)}', 'MATCH')">Set MATCH</button>
+            <button class="btn btn-outline btn-sm" onclick="verifyProductSpec('${esc(p.product_id)}', 'NEEDS_VERIFICATION')">Needs Verification</button>
+            <button class="btn btn-danger btn-sm" onclick="verifyProductSpec('${esc(p.product_id)}', 'NOT_MATCH')">Set NOT MATCH</button>
+          </div>
+          <div class="card" style="padding:12px;background:#F8FAFC;">
+            <div><b>Status:</b> ${specBadge(p)}</div>
+            <div style="margin-top:6px;"><b>Rincian:</b> ${esc(p.spec_details || "Tidak ada aturan spesifikasi")}</div>
+            <div style="margin-top:6px;"><b>Bukti Teks:</b> <span class="muted">${esc(p.spec_evidence || "-")}</span></div>
+            ${ip ? `<div style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px;"><b>Internal Baseline:</b> ${esc(ip.name)} (${fmtIDR(ip.price)})</div>` : ""}
+          </div>
+          <h4 style="margin:12px 0 6px;">Riwayat Harga</h4>
+          ${priceHistoryHtml(res.price_history, snaps)}
+        </div>
+      </div>
+      ${(p.clean_detail_text || p.detail_text) ? `<details class="advanced-box" open><summary>Spesifikasi & Deskripsi Produk INAPROC</summary><div style="white-space:pre-wrap;font-family:inherit;font-size:12.5px;margin-top:8px;max-height:420px;overflow:auto;">${highlightTerms((p.clean_detail_text || p.detail_text).slice(0, 12000), highlightList)}</div></details>` : ""}
+    `;
+    openModal("Product Detail", html);
+  } catch (e) {
+    showToast(e.message, "error");
+  }
 }
-mulai();
-})();
+
+async function verifyProductSpec(productId, status) {
+  try {
+    await apiPut(`/api/products/${encodeURIComponent(productId)}/verify`, { manual_spec_status: status });
+    showToast(`Status verifikasi diperbarui menjadi ${status}`, "success");
+    closeModal();
+    if (STATE.page === "search") loadSearchResults();
+    else if (STATE.page === "spec-analysis") renderSpecAnalysisPage();
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+// ------------------------------------------------------------------ 3. Product Categories
+async function renderCategoriesPage() {
+  await refreshProfiles();
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="grid-3">
+      ${STATE.profiles.map((p) => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:start;">
+            <div>
+              <div class="card-title">${esc(p.name)}</div>
+              <div class="muted">${esc(p.category || "Medical Equipment")}</div>
+            </div>
+            <span class="badge ${p.enabled ? "badge-green" : "badge-gray"}">${p.enabled ? "Aktif" : "Nonaktif"}</span>
+          </div>
+          <div style="margin:12px 0;font-size:12.5px;">
+            <div><b>Produk Terpantau:</b> ${p.product_count || 0}</div>
+            <div><b>Kata Kunci:</b> ${(p.keywords || []).slice(0, 3).map(esc).join(", ") || "-"}</div>
+            <div><b>Harga Min:</b> ${fmtIDR(p.min_price)}</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-primary btn-sm" onclick="quickSearchProfile(${p.id})">Search Competitors</button>
+            <button class="btn btn-outline btn-sm" onclick="navigateTo('product-config')">Configure</button>
+          </div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+async function quickSearchProfile(profileId) {
+  const body = { mode: "category", profile_id: profileId, filters: {} };
+  try {
+    const task = await apiPost("/api/search", body);
+    if (task.cached) {
+      STATE.searchState.pendingCache = { task, body, profileId };
+      showToast("Memakai data tersimpan (" + describeAge(task) + ")", "success");
+      navigateTo("search");
+      return;
+    }
+    showToast("Pencarian kategori dimulai...", "success");
+    attachLiveSession(task.id);
+    navigateTo("search");
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+// Cari kompetitor: pakai data tersimpan kalau masih baru, selain itu ambil dari INAPROC.
+function describeAge(task) {
+  return task.age_days < 1 ? "diperbarui hari ini" : `diperbarui ${Math.floor(task.age_days)} hari lalu`;
+}
+
+function clearCacheNotice() {
+  const el = document.getElementById("cacheNotice");
+  if (el) el.innerHTML = "";
+}
+
+function showCacheNotice(task) {
+  const el = document.getElementById("cacheNotice");
+  if (!el) return;
+  const what = task.profile_name ? `profil <b>${esc(task.profile_name)}</b>`
+    : task.q_all ? `<b>${esc(task.q_all)}</b> (dicari di nama, merek, NIE, dan spesifikasi)` : "kata kunci ini";
+  const when = String(task.last_updated || "").replace("T", " ").slice(0, 16);
+  el.innerHTML = `<div class="card" style="padding:10px 14px;background:#EFF6FF;border-color:#BFDBFE;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;">
+    <div>Menampilkan <b>data tersimpan</b> untuk ${what}: ${esc(when)} (${describeAge(task)}), ${task.total} produk.
+      <span class="muted">Data yang lebih baru dari ${task.max_age_days} hari tidak diambil ulang dari INAPROC.</span></div>
+    <button class="btn btn-primary btn-sm" id="btnForceSearch">Ambil terbaru dari INAPROC</button></div>`;
+  document.getElementById("btnForceSearch").onclick = () => startCompetitorSearch(STATE.searchState.lastBody, { force: true });
+}
+
+async function startCompetitorSearch(body, opts = {}) {
+  try {
+    const task = await apiPost("/api/search", opts.force ? { ...body, force: true } : body);
+    if (task.cached) {
+      STATE.searchState.page = 1;
+      STATE.searchState.session_id = task.session_id || "";
+      STATE.searchState.qAll = task.q_all || "";
+      STATE.searchState.lastBody = body;
+      showCacheNotice(task);
+      showToast("Memakai data tersimpan (" + describeAge(task) + ")", "success");
+      await loadSearchResults();
+      return;
+    }
+    clearCacheNotice();
+    showToast("Pencarian INAPROC dimulai...", "success");
+    attachLiveSession(task.id);
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+// ------------------------------------------------------------------ 4. Competitor Database + Spy
+// Target spy  = penyedia yang punya produk dengan NIE/AKD DAN merek terisi, serta bersaing dengan produk Elitech.
+//               Target     : "NIE / SKP-IP: AKD10903420641 / -" + "Merek: ENDO"
+//               Bukan target: "NIE / SKP-IP: - / -" dan "Merek: -" (atau hanya salah satu yang terisi)
+// Log manuver = aktivitas yang tercatat otomatis (produk baru, harga, status).
+// Catatan     = tulisan manual Anda: berdiri sendiri, atau ditempel ke satu entri log.
+STATE.spy = { kelas: "all", flaggedOnly: false, onlyNew: false, sort: "default", openId: null, notif: null, notifFlagged: false, reload: null, dash: null, rab: null, rabBlind: false };
+
+const SPY_IDR = (v) => (v === "" || v === null || v === undefined || isNaN(Number(v)) ? "-" : fmtIDR(Number(v)));
+const spyPct = (o, n) => { o = Number(o); n = Number(n); return o ? ((n - o) / o) * 100 : null; };
+const spyToday = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const spyPill = (cls, text, title = "") => `<span class="spy-pill ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
+const spyHue = (s) => [...String(s || "")].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7);
+const spyAvatar = (name, extra = "") => {
+  const ini = (String(name || "?").replace(/^(PT|CV|UD|TOKO)\.?\s+/i, "").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("") || "?").toUpperCase();
+  const h = spyHue(name);
+  return `<span class="spy-avatar${extra}" style="background:hsl(${h} 60% 93%);color:hsl(${h} 45% 30%)">${esc(ini)}</span>`;
+};
+const spyDayLabel = (d) => {
+  if (!d) return "Tanpa tanggal";
+  const t = spyToday();
+  if (d === t) return "Hari ini";
+  const y = new Date(Date.now() - new Date().getTimezoneOffset() * 60000 - 864e5).toISOString().slice(0, 10);
+  return d === y ? "Kemarin" : fmtDate(d);
+};
+
+const SPY_NIE_HINT = "NIE/AKD terisi pada produk yang bersaing dengan produk Elitech";
+const SPY_MEREK_HINT = "Merek terisi pada produk yang sama";
+function spyDasarPills(c) {
+  if (c.kelas !== "SPY") return `<span class="muted">&mdash;</span>`;
+  return spyPill("spy-p-nie", "NIE/AKD", SPY_NIE_HINT) + " " + spyPill("spy-p-brand", "Merek", SPY_MEREK_HINT);
+}
+const spyKelasPill = (c) =>
+  c.kelas === "SPY" ? spyPill("spy-p-spy", "Target spy", "NIE/AKD dan merek terisi pada produk yang bersaing dengan produk Elitech") : spyPill("spy-p-biasa", "Biasa", "Tidak ada produk bersaing dengan NIE/AKD dan merek terisi");
+
+function initSpyUI() {
+  if (document.getElementById("spyBell")) return;
+  const st = document.createElement("style");
+  st.textContent = `
+    :root{--sp-ink:var(--text,#111827);--sp-mute:#6B7280;--sp-line:#E5E7EB;--sp-soft:#F8FAFC;--sp-card:#fff;
+      --sp-accent:var(--primary,#4F46E5);--sp-accent-soft:#EEF2FF;
+      --sp-nie:#6D28D9;--sp-nie-bg:#EDE9FE;--sp-brand:#0F766E;--sp-brand-bg:#CCFBF1;
+      --sp-new:#15803D;--sp-new-bg:#DCFCE7;--sp-down:#C2410C;--sp-down-bg:#FFEDD5;--sp-up:#0369A1;--sp-up-bg:#E0F2FE;
+      --sp-warn:#B45309;--sp-warn-bg:#FEF3C7;--sp-note:#7C3AED;--sp-note-bg:#F5F3FF;--sp-alert:#EF4444}
+    .spy-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--sp-alert);flex:none;margin-right:6px;vertical-align:middle}
+    .spy-dot-off{background:#D1D5DB}
+    .spy-nav-dot{margin-left:auto;margin-right:0}
+    .spy-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;line-height:18px}
+    .spy-p-spy{background:var(--sp-accent);color:#fff}
+    .spy-p-nie{background:var(--sp-nie-bg);color:var(--sp-nie)}
+    .spy-p-brand{background:var(--sp-brand-bg);color:var(--sp-brand)}
+    .spy-p-off{background:#F3F4F6;color:#6B7280}
+    .spy-p-biasa{background:#F3F4F6;color:#4B5563}
+    .spy-p-new{background:var(--sp-new-bg);color:var(--sp-new)}
+    .spy-p-down{background:var(--sp-down-bg);color:var(--sp-down)}
+    .spy-p-up{background:var(--sp-up-bg);color:var(--sp-up)}
+    .spy-p-warn{background:var(--sp-warn-bg);color:var(--sp-warn)}
+    .spy-p-sim{background:#DBEAFE;color:#1D4ED8}
+    .spy-p-note{background:var(--sp-note-bg);color:var(--sp-note)}
+    .spy-p-alert{background:var(--sp-alert);color:#fff}
+    .spy-avatar{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;font-size:12px;font-weight:700;flex:none}
+    .spy-avatar-lg{width:48px;height:48px;border-radius:14px;font-size:16px}
+    .spy-new-row{background:#FFFBEB;box-shadow:inset 3px 0 0 #F59E0B}
+    .spy-seg-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 14px}
+    .spy-seg{border:1px solid var(--sp-line);background:var(--sp-card);border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer;color:var(--sp-ink);transition:background .12s,border-color .12s}
+    .spy-seg:hover{border-color:#C7CBD3;background:var(--sp-soft)}
+    .spy-seg.active{background:var(--sp-accent);border-color:var(--sp-accent);color:#fff}
+    .spy-seg-n{opacity:.7;font-size:11px;margin-left:4px;font-variant-numeric:tabular-nums}
+    .spy-sep{width:1px;height:20px;background:var(--sp-line);margin:0 6px}
+    .spy-chk{display:inline-flex;gap:6px;align-items:center;font-size:13px;cursor:pointer;color:var(--sp-ink)}
+    .spy-toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    .spy-hero{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:12px;background:var(--sp-accent-soft);color:var(--sp-ink);font-size:13px;margin:0 0 14px;line-height:1.5}
+    .spy-hero b{font-weight:700}
+    .spy-table td,.spy-table th{vertical-align:middle}
+    .spy-co{display:flex;gap:10px;align-items:center;min-width:220px}
+    .spy-co a{font-weight:600}
+    .spy-num{font-variant-numeric:tabular-nums;white-space:nowrap}
+    .spy-star{border:0;background:none;font-size:18px;cursor:pointer;color:#9CA3AF;line-height:1;padding:4px;border-radius:6px}
+    .spy-star:hover{background:#FEF3C7;color:#F59E0B}
+    .spy-star.on{color:#F59E0B}
+    .spy-more:not(.spy-open) .spy-extra{display:none}
+    .spy-more-btn{margin-top:8px}
+    .spy-back{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--sp-mute);cursor:pointer;border:0;background:none;padding:0;margin-bottom:10px}
+    .spy-back:hover{color:var(--sp-ink)}
+    .spy-head{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:flex-start}
+    .spy-head-main{display:flex;gap:14px;align-items:center;min-width:0}
+    .spy-head h3{margin:0 0 4px;font-size:20px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .spy-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:16px 0 0}
+    .spy-kpi{border:1px solid var(--sp-line);border-radius:12px;padding:10px 14px;background:var(--sp-soft)}
+    .spy-kpi span{font-size:12px;color:var(--sp-mute)}
+    .spy-kpi b{display:block;font-size:20px;margin-top:2px;font-variant-numeric:tabular-nums}
+    .spy-kpi small{display:block;font-size:11px;color:var(--sp-mute);margin-top:1px}
+    .spy-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;align-items:start;margin-top:14px}
+    .spy-col{display:flex;flex-direction:column;gap:14px;min-width:0}
+    .spy-sec-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+    .spy-sec-title{font-weight:700;font-size:15px;display:flex;gap:8px;align-items:center}
+    .spy-sub{font-size:12px;color:var(--sp-mute);line-height:1.5;margin:2px 0 10px}
+    .spy-compose{border:1px solid var(--sp-line);border-radius:12px;padding:10px;background:var(--sp-soft);margin:10px 0 12px}
+    .spy-compose textarea,.spy-inline textarea{width:100%;box-sizing:border-box;resize:vertical}
+    .spy-compose-row,.spy-inline-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px}
+    .spy-grow{flex:1}
+    .spy-filter{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+    .spy-chip{border:1px solid var(--sp-line);background:var(--sp-card);border-radius:999px;padding:4px 12px;font-size:12px;cursor:pointer;color:var(--sp-ink)}
+    .spy-chip:hover{background:var(--sp-soft)}
+    .spy-chip.active{background:var(--sp-ink);border-color:var(--sp-ink);color:#fff}
+    .spy-chip i{font-style:normal;opacity:.65;margin-left:4px;font-variant-numeric:tabular-nums}
+    .spy-day{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--sp-mute);margin:14px 0 6px;display:flex;gap:10px;align-items:center}
+    .spy-day:after{content:"";flex:1;height:1px;background:var(--sp-line)}
+    .spy-day:first-child{margin-top:4px}
+    .spy-log{position:relative}
+    .spy-entry{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;padding:8px 6px 8px 0;position:relative;border-radius:10px}
+    .spy-entry:hover{background:var(--sp-soft)}
+    .spy-entry.is-new{background:#FFFBEB}
+    .spy-mark{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;margin-left:1px;z-index:1}
+    .spy-entry:not(:last-child):before{content:"";position:absolute;left:14px;top:36px;bottom:-8px;width:2px;background:var(--sp-line)}
+    .spy-day + .spy-entry:last-child:before{display:none}
+    .spy-mk-new{background:var(--sp-new-bg);color:var(--sp-new)}
+    .spy-mk-down{background:var(--sp-down-bg);color:var(--sp-down)}
+    .spy-mk-up{background:var(--sp-up-bg);color:var(--sp-up)}
+    .spy-mk-status{background:var(--sp-warn-bg);color:var(--sp-warn)}
+    .spy-mk-comp{background:#DBEAFE;color:#1D4ED8}
+    .spy-mk-note{background:var(--sp-note-bg);color:var(--sp-note)}
+    .spy-e-top{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--sp-mute)}
+    .spy-e-title{font-size:14px;font-weight:600;line-height:1.35;margin-top:1px;word-break:break-word}
+    .spy-e-detail{font-size:13px;color:var(--sp-ink);margin-top:2px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+    .spy-e-side{display:flex;gap:6px;align-items:flex-start}
+    .spy-ghost{border:1px solid var(--sp-line);background:var(--sp-card);border-radius:8px;padding:3px 10px;font-size:12px;cursor:pointer;color:var(--sp-ink);white-space:nowrap}
+    .spy-ghost:hover{background:var(--sp-note-bg);border-color:#DDD6FE;color:var(--sp-note)}
+    .spy-ghost.danger:hover{background:#FEF2F2;border-color:#FECACA;color:#B91C1C}
+    .spy-note{border-left:3px solid var(--sp-note);background:var(--sp-note-bg);border-radius:0 10px 10px 0;padding:8px 10px;margin-top:8px;font-size:13px;max-width:640px}
+    .spy-note.imp{border-left-color:#F59E0B;background:#FFFBEB}
+    .spy-note-meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--sp-mute);margin-bottom:3px}
+    .spy-note-text{white-space:pre-wrap;line-height:1.5;word-break:break-word}
+    .spy-note-x{margin-left:auto;border:0;background:none;color:var(--sp-mute);cursor:pointer;font-size:12px;padding:0 2px}
+    .spy-note-x:hover{color:#B91C1C}
+    .spy-inline{margin-top:8px;border:1px dashed #C4B5FD;background:#fff;border-radius:10px;padding:8px;max-width:640px}
+    .spy-empty{padding:18px 8px;text-align:center;color:var(--sp-mute);font-size:13px}
+    .spy-tabs{display:flex;gap:2px;border-bottom:1px solid var(--sp-line);margin:8px 0 10px;overflow-x:auto}
+    .spy-tab{border:0;background:none;padding:8px 12px;font-size:13px;cursor:pointer;color:var(--sp-mute);border-bottom:2px solid transparent;white-space:nowrap}
+    .spy-tab:hover{color:var(--sp-ink)}
+    .spy-tab.active{color:var(--sp-accent);border-bottom-color:var(--sp-accent);font-weight:600}
+    .spy-tab i{font-style:normal;opacity:.7;margin-left:4px;font-size:11px}
+    .spy-prod-sub{font-size:12px;color:var(--sp-mute);margin-top:2px;line-height:1.5}
+    .spy-proof{border:1px solid var(--sp-line);border-radius:10px;padding:9px 10px;margin-top:8px;background:var(--sp-card)}
+    .spy-proof.off{background:var(--sp-soft)}
+    .spy-proof-name{font-size:13px;font-weight:600;line-height:1.35;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+    .spy-kv{display:grid;grid-template-columns:92px minmax(0,1fr);gap:3px 8px;margin:6px 0 0;font-size:12px}
+    .spy-kv dt{color:var(--sp-mute)}
+    .spy-kv dd{margin:0;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+    .spy-kv dd.sans{font-family:inherit;word-break:normal}
+    .spy-bell-wrap{display:inline-block;position:relative;margin-right:10px;vertical-align:middle}
+    .spy-bell{position:relative;border:1px solid var(--sp-line);background:#fff;border-radius:10px;padding:6px 10px;cursor:pointer;font-size:16px;line-height:1}
+    .spy-bell:hover{background:var(--sp-soft)}
+    .spy-badge{position:absolute;top:-7px;right:-7px;background:var(--sp-alert);color:#fff;border-radius:999px;font-size:10px;font-weight:700;min-width:18px;height:18px;line-height:18px;text-align:center;padding:0 4px}
+    .spy-panel{position:fixed;width:400px;max-width:calc(100vw - 16px);max-height:70vh;overflow:auto;background:#fff;border:1px solid var(--sp-line);border-radius:14px;box-shadow:0 12px 36px rgba(0,0,0,.16);z-index:3000}
+    .spy-panel-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--sp-line);position:sticky;top:0;background:#fff}
+    .spy-notif-item{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-bottom:1px solid #F3F4F6;cursor:pointer;font-size:13px}
+    .spy-notif-item:hover{background:var(--sp-soft)}
+    .spy-notif-main{flex:1;min-width:0}
+    .spy-notif-date{white-space:nowrap;font-size:12px}
+    .spy-ev{display:flex;gap:8px;align-items:center;padding:6px 0;font-size:13px;flex-wrap:wrap}
+    .spy-grid.spy-noside{grid-template-columns:minmax(0,1fr)}
+    .spy-mtabs{display:flex;gap:4px;border-bottom:1px solid var(--sp-line);margin:-4px -4px 14px;overflow-x:auto}
+    .spy-mtab{border:0;background:none;padding:10px 14px;font-size:14px;cursor:pointer;color:var(--sp-mute);border-bottom:3px solid transparent;white-space:nowrap;display:inline-flex;align-items:center}
+    .spy-mtab:hover{color:var(--sp-ink)}
+    .spy-mtab.active{color:var(--sp-accent);border-bottom-color:var(--sp-accent);font-weight:600}
+    .spy-mtab i{font-style:normal;font-size:11px;margin-left:6px;padding:0 7px;border-radius:999px;background:#F3F4F6;color:#4B5563;line-height:18px}
+    .spy-mtab.active i{background:var(--sp-accent-soft);color:var(--sp-accent)}
+    .spy-kpi-link{transition:border-color .12s,background .12s}
+    .spy-kpi-link:hover{border-color:var(--sp-accent);background:var(--sp-accent-soft)}
+    .spy-prodcard{border:1px solid var(--sp-line);border-radius:12px;margin-bottom:10px;background:var(--sp-card);overflow:hidden}
+    .spy-prodcard.open{border-color:#C7D2FE;box-shadow:0 2px 10px rgba(79,70,229,.08)}
+    .spy-prodcard-head{display:flex;gap:10px;align-items:center;padding:10px 12px;cursor:pointer}
+    .spy-prodcard-head:hover{background:var(--sp-soft)}
+    .spy-caret{color:var(--sp-mute);width:14px;flex:none}
+    .spy-cmp{padding:4px 12px 12px;border-top:1px solid var(--sp-line);background:var(--sp-soft)}
+    .spy-cmp-pick{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+    .spy-cmp-pick select{max-width:100%}
+    .spy-cmp-table{background:#fff}
+    .spy-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
+    .spy-verdict{display:inline-flex;gap:5px;align-items:center;font-size:12px;font-weight:600;white-space:nowrap}
+    .spy-verdict b{display:inline-flex;width:16px;height:16px;border-radius:50%;align-items:center;justify-content:center;font-size:10px}
+    .spy-v-win{color:#15803D}.spy-v-win b{background:#DCFCE7}
+    .spy-v-lose{color:#C2410C}.spy-v-lose b{background:#FFEDD5}
+    .spy-v-same{color:#4B5563}.spy-v-same b{background:#F3F4F6}
+    .spy-v-info{color:#6B7280;font-weight:500}.spy-v-info b{background:#F3F4F6}
+    @media (max-width:1000px){.spy-grid{grid-template-columns:minmax(0,1fr)}}
+    @media (max-width:600px){.spy-entry{grid-template-columns:28px minmax(0,1fr)}.spy-e-side{grid-column:2;opacity:1}.spy-head-main{flex-wrap:wrap}}
+  `;
+  document.head.appendChild(st);
+
+  const anchor = document.getElementById("btnRunAutoNow");
+  if (anchor && anchor.parentElement) {
+    const wrap = document.createElement("div");
+    wrap.className = "spy-bell-wrap";
+    wrap.innerHTML = `<button id="spyBell" class="spy-bell" title="Aktivitas target spy (NIE/AKD dan merek)" onclick="spyToggleNotif(event)">&#128276;<span id="spyBellCount" class="spy-badge" style="display:none">0</span></button><div id="spyNotifPanel" class="spy-panel" style="display:none"></div>`;
+    anchor.parentElement.insertBefore(wrap, anchor);
+    document.addEventListener("click", (ev) => {
+      const p = document.getElementById("spyNotifPanel");
+      if (p && p.style.display === "block" && !wrap.contains(ev.target)) p.style.display = "none";
+    });
+  }
+  spyRefreshBell();
+  setInterval(spyRefreshBell, 60000);
+}
+
+// ---- Notifikasi (lonceng)
+async function spyRefreshBell() {
+  try {
+    const n = await apiGet(`/api/spy/notifications?limit=30&flagged_only=${STATE.spy.notifFlagged}`);
+    STATE.spy.notif = n;
+    const b = document.getElementById("spyBellCount");
+    if (b) {
+      b.textContent = n.unread > 99 ? "99+" : String(n.unread);
+      b.style.display = n.unread ? "inline-block" : "none";
+    }
+    const nav = document.querySelector('.nav-item[data-page="competitors"]');
+    if (nav) {
+      const dot = nav.querySelector(".spy-nav-dot");
+      if (n.unread && !dot) {
+        const d = document.createElement("span");
+        d.className = "spy-dot spy-nav-dot";
+        d.title = "Ada aktivitas baru dari target spy";
+        nav.appendChild(d);
+      } else if (!n.unread && dot) dot.remove();
+    }
+    const p = document.getElementById("spyNotifPanel");
+    if (p && p.style.display === "block") spyRenderNotifPanel();
+  } catch (_) {}
+}
+
+function spyToggleNotif(ev) {
+  ev.stopPropagation();
+  const p = document.getElementById("spyNotifPanel");
+  if (!p) return;
+  if (p.style.display === "block") { p.style.display = "none"; return; }
+  spyRenderNotifPanel();
+  const r = document.getElementById("spyBell").getBoundingClientRect();
+  p.style.top = `${r.bottom + 8}px`;
+  p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  p.style.display = "block";
+  spyRefreshBell();
+}
+
+function spyRenderNotifPanel() {
+  const p = document.getElementById("spyNotifPanel");
+  if (!p) return;
+  const n = STATE.spy.notif || { groups: [], items: [], unread: 0 };
+  const groups = (n.groups || []).map((g) => {
+    const parts = [];
+    if (g.new_products) parts.push(`${g.new_products} produk baru`);
+    if (g.price_changes) parts.push(`${g.price_changes} harga berubah`);
+    if (g.status_changes) parts.push(`${g.status_changes} status berubah`);
+    if (g.new_competitor) parts.push("kompetitor baru");
+    return `<div class="spy-notif-item" onclick="spyOpenCompetitor(${g.competitor_id})">
+      <span class="spy-dot" style="margin-top:5px"></span>
+      <div class="spy-notif-main"><div><b>${g.flagged ? "&#9733; " : ""}${esc(g.name)}</b></div><div class="muted">${esc(parts.join(" · "))}</div></div>
+      <div class="muted spy-notif-date">${fmtDate(g.last_date)}</div></div>`;
+  }).join("");
+  let body = groups;
+  if (!groups) {
+    const recent = (n.items || []).filter((i) => !i.is_new).slice(0, 5).map((i) => `<div class="spy-notif-item" onclick="spyOpenCompetitor(${i.competitor_id})">
+      <span class="spy-dot spy-dot-off" style="margin-top:5px"></span><div class="spy-notif-main"><b>${esc(i.competitor_name)}</b><div>${spyEventLine(i)}</div></div></div>`).join("");
+    body = `<div class="spy-empty">Tidak ada aktivitas baru.</div>` + (recent ? `<div class="muted" style="padding:0 14px 6px;font-size:12px">Aktivitas terakhir</div>${recent}` : "");
+  }
+  p.innerHTML = `<div class="spy-panel-head">
+      <b>Aktivitas target spy</b>
+      <button class="btn btn-outline btn-sm" onclick="spyMarkAllSeen()"${n.unread ? "" : " disabled"}>Tandai dibaca</button>
+    </div>
+    <label class="spy-chk" style="padding:8px 14px;border-bottom:1px solid #F3F4F6;width:100%;box-sizing:border-box"><input type="checkbox" ${STATE.spy.notifFlagged ? "checked" : ""} onchange="spySetNotifFlagged(this.checked)" /> Hanya yang saya tandai (&#9733;)</label>
+    ${body}`;
+}
+
+async function spySetNotifFlagged(v) { STATE.spy.notifFlagged = !!v; await spyRefreshBell(); }
+async function spyMarkAllSeen() {
+  try { await apiPost("/api/spy/notifications/seen", {}); } catch (e) { showToast(e.message, "error"); }
+  await spyRefreshBell();
+  if (STATE.spy.reload && STATE.page === "competitors") STATE.spy.reload();
+}
+
+function spyOpenCompetitor(id) {
+  const p = document.getElementById("spyNotifPanel");
+  if (p) p.style.display = "none";
+  STATE.spy.openId = id;
+  navigateTo("competitors");
+}
+function openCompetitorModal(id) { spyOpenCompetitor(id); } // kompatibilitas: dashboard menggantikan modal lama
+
+// ---- Tampilan bantu
+// Satu tempat untuk makna visual tiap jenis aktivitas (dipakai log, lonceng, dan filter).
+function spyEventMeta(e) {
+  if (e.event_type === "NEW_PRODUCT") return { key: "new", group: "new", label: "Produk baru", icon: "+", pill: "spy-p-new" };
+  if (e.event_type === "PRICE_CHANGE") {
+    const turun = Number(e.new_value) < Number(e.old_value);
+    return turun ? { key: "down", group: "price", label: "Harga turun", icon: "&#9660;", pill: "spy-p-down" }
+      : { key: "up", group: "price", label: "Harga naik", icon: "&#9650;", pill: "spy-p-up" };
+  }
+  if (e.event_type === "STATUS_CHANGE") return { key: "status", group: "status", label: "Status berubah", icon: "!", pill: "spy-p-warn" };
+  return { key: "comp", group: "new", label: "Kompetitor baru", icon: "&#9679;", pill: "spy-p-sim" };
+}
+
+function spyEventDetail(e) {
+  if (e.event_type === "NEW_PRODUCT") return `<span class="spy-num">${SPY_IDR(e.new_value)}</span><span class="muted">saat pertama terlihat</span>${e.detail ? spyPill("spy-p-biasa", e.detail) : ""}`;
+  if (e.event_type === "PRICE_CHANGE") {
+    const pct = spyPct(e.old_value, e.new_value);
+    const m = spyEventMeta(e);
+    return `<span class="spy-num muted" style="text-decoration:line-through">${SPY_IDR(e.old_value)}</span>&rarr;<b class="spy-num">${SPY_IDR(e.new_value)}</b>${pct === null ? "" : spyPill(m.pill, `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`)}${e.detail ? spyPill("spy-p-biasa", e.detail) : ""}`;
+  }
+  if (e.event_type === "STATUS_CHANGE") return `${spyPill("spy-p-biasa", e.old_value || "-")}&rarr;${spyPill(e.new_value === "ACTIVE" ? "spy-p-new" : "spy-p-warn", e.new_value || "-")}`;
+  return `<span class="muted">Pertama kali terdeteksi di katalog</span>`;
+}
+
+// satu baris ringkas (lonceng)
+function spyEventLine(e) {
+  const m = spyEventMeta(e);
+  const nm = `<b>${esc(e.product_name || "-")}</b>`;
+  let body = nm;
+  if (e.event_type === "NEW_PRODUCT") body = `${nm} · ${SPY_IDR(e.new_value)}`;
+  else if (e.event_type === "PRICE_CHANGE") {
+    const pct = spyPct(e.old_value, e.new_value);
+    body = `${nm} · ${SPY_IDR(e.old_value)} &rarr; ${SPY_IDR(e.new_value)}${pct === null ? "" : ` (${pct > 0 ? "+" : ""}${pct.toFixed(1)}%)`}`;
+  } else if (e.event_type === "STATUS_CHANGE") body = `${nm} · ${esc(e.old_value || "-")} &rarr; ${esc(e.new_value || "-")}`;
+  else body = `${nm} terdeteksi`;
+  return `${spyPill(m.pill, m.label)} <span>${body}</span>`;
+}
+
+function spyMoreBtn(n, limit) {
+  return n > limit ? `<button class="btn btn-outline btn-sm spy-more-btn" data-n="${n}" onclick="spyToggleMore(this)">Tampilkan semua (${n})</button>` : "";
+}
+function spyToggleMore(btn) {
+  const wrap = btn.closest(".spy-more");
+  const open = wrap.classList.toggle("spy-open");
+  btn.textContent = open ? "Tampilkan lebih sedikit" : `Tampilkan semua (${btn.dataset.n})`;
+}
+
+// rows: [{cls, cells}]
+function spyTable(head, rows, limit = 5, empty = "Belum ada data.") {
+  if (!rows.length) return `<div class="spy-empty">${empty}</div>`;
+  const tr = rows.map((r, i) => `<tr class="${r.cls || ""}${i >= limit ? " spy-extra" : ""}">${r.cells}</tr>`).join("");
+  return `<div class="spy-more"><div class="table-wrap"><table class="spy-table"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${tr}</tbody></table></div>${spyMoreBtn(rows.length, limit)}</div>`;
+}
+
+function spyProductLink(p) {
+  if (!p.product_id) return esc(p.name || p.product_name || "-");
+  return `<a href="#" onclick="openProductModal('${esc(p.product_id)}');return false;">${esc(p.name || p.product_name || "-")}</a>`;
+}
+
+// bukti NIE/AKD + merek pada satu produk (format sama dengan tampilan "NIE / SKP-IP" dan "Merek" di halaman produk)
+function spyProofPills(p) {
+  const off = !p.spy_relevan;
+  const hint = off ? "Di luar produk yang kita jual" : "Bersaing dengan produk Elitech";
+  return [
+    p.has_nie ? spyPill(off ? "spy-p-off" : "spy-p-nie", "NIE/AKD", hint) : "",
+    p.has_brand ? spyPill(off ? "spy-p-off" : "spy-p-brand", "Merek", hint) : "",
+  ].filter(Boolean).join(" ");
+}
+
+function spyProductRow(p) {
+  const lc = p.last_change;
+  const turun = lc && Number(lc.new) < Number(lc.old);
+  const ch = lc ? `<div class="spy-prod-sub">${spyPill(turun ? "spy-p-down" : "spy-p-up", turun ? "Turun" : "Naik")} ${SPY_IDR(lc.old)} &rarr; ${SPY_IDR(lc.new)} · ${fmtDate(lc.date)}</div>` : "";
+  const verified = (p.labels_json || "").includes("Verified") ? " " + spyPill("spy-p-sim", "Verified") : "";
+  const baru = p.new_since ? " " + spyPill("spy-p-new", "BARU", `Pertama terlihat ${p.new_since}`) : "";
+  const spec = typeof specBadge === "function" ? specBadge(p) : esc(p.spec_status || "-");
+  const sub = [p.brand && p.has_brand ? `Merek: ${p.brand}` : "", p.has_nie ? `NIE / SKP-IP: ${p.nie || "-"} / ${p.skp_ip || "-"}` : ""].filter(Boolean).join(" · ");
+  return {
+    cls: p.has_new ? "spy-new-row" : "",
+    cells: `<td>${p.has_new ? '<span class="spy-dot" title="Ada aktivitas baru"></span>' : ""}${spyProductLink(p)}${baru}${verified}
+        <div style="margin-top:3px">${spyProofPills(p)}</div>${sub ? `<div class="spy-prod-sub">${esc(sub)}</div>` : ""}</td>
+      <td class="spy-num">${SPY_IDR(p.price)}${ch}</td><td>${spec}</td>
+      <td>${p.is_active ? "Aktif" : `<span class="muted">${esc(p.status || "Nonaktif")}</span>`}</td>`,
+  };
+}
+
+// ---- Daftar kompetitor
+async function renderCompetitorsPage() {
+  if (STATE.spy.openId) {
+    const id = STATE.spy.openId;
+    STATE.spy.openId = null;
+    return renderCompetitorDashboard(id);
+  }
+  const S = STATE.spy;
+  S.rab = null;   // dibaca ulang dari data lokal tiap halaman dibuka
+  const main = document.getElementById("mainContent");
+  const sortOpts = [["default", "Prioritas (ditandai & baru)"], ["new", "Aktivitas baru terbanyak"], ["product_count", "Produk terbanyak"], ["avg_price", "Rata-rata harga"], ["name", "Nama A-Z"], ["last_activity_at", "Aktivitas terakhir"], ["rab", "Paling banyak diacu RS (RAB)"]];
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">Daftar Penyedia / Kompetitor</div>
+        <div class="spy-toolbar">
+          <input type="text" id="compSearchQ" placeholder="Cari nama atau username..." style="width:220px;" />
+          <input type="text" id="compProvQ" placeholder="Filter provinsi..." style="width:160px;" />
+          <select id="compSort" style="width:220px;">${sortOpts.map(([v, l]) => `<option value="${v}"${S.sort === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+        </div>
+      </div>
+      <div class="spy-hero"><span style="font-size:20px">&#128373;</span>
+        <div><b>Target spy</b> = penyedia yang punya produk dengan <b>NIE/AKD</b> dan <b>merek</b> terisi, serta bersaing dengan produk Elitech.
+        Aktivitasnya (produk baru, harga, status) tercatat otomatis sebagai log, dan Anda menambahkan catatan manual di dashboard-nya.</div></div>
+      <div class="spy-seg-bar" id="spyFilters"></div>
+      <div id="compTableWrap"></div>
+    </div>`;
+  const renderFilters = (sm, blind) => {
+    const rabOn = !!(S.rab && S.rab.total > 0);
+    const seg = (k, label, n) => `<button class="spy-seg${S.kelas === k ? " active" : ""}" onclick="spySetKelas('${k}')">${label}<span class="spy-seg-n">${n}</span></button>`;
+    document.getElementById("spyFilters").innerHTML = `
+      ${seg("all", "Semua", (sm.spy || 0) + (sm.biasa || 0))}
+      ${seg("spy", "Target spy", sm.spy || 0)}
+      <span class="spy-sep"></span>
+      <label class="spy-chk"><input type="checkbox" ${S.flaggedOnly ? "checked" : ""} onchange="spySetFilter('flaggedOnly',this.checked)" /> Ditandai (&#9733; ${sm.flagged || 0})</label>
+      <label class="spy-chk" style="margin-left:6px"><input type="checkbox" ${S.onlyNew ? "checked" : ""} onchange="spySetFilter('onlyNew',this.checked)" /> Ada yang baru</label>
+      <span class="spy-sep"></span>
+      ${rabOn ? `<label class="spy-chk"><input type="checkbox" ${S.rabBlind ? "checked" : ""} onchange="spySetFilter('rabBlind',this.checked)" /> Diacu RS, belum ditandai (${blind || 0})</label>` : ""}
+      <button class="btn btn-outline btn-sm" onclick="spyRabRefresh()" title="Ambil ulang tab DIACU_RAB dari Sheet kompetitor">${rabOn ? "Muat ulang data RAB" : "Ambil data RAB"}</button>
+      <span class="muted" style="font-size:12px">${rabOn ? `RAB dihitung ${esc(S.rab.tanggal_dihitung || "-")}, diambil ${esc(String(S.rab.fetched_at || "").replace("T", " "))}` : "Data RAB belum diambil"}</span>`;
+  };
+  const load = async () => {
+    const qs = new URLSearchParams({
+      q: document.getElementById("compSearchQ").value.trim(),
+      province: document.getElementById("compProvQ").value.trim(),
+      kelas: S.kelas, flagged_only: S.flaggedOnly, only_new: S.onlyNew, sort_by: S.sort === "rab" ? "default" : S.sort,
+    });
+    const res = await apiGet(`/api/spy/competitors?${qs}`);
+    if (S.rab === null) { try { S.rab = await apiGet("/api/spy/rab"); } catch (e) { S.rab = { items: {}, total: 0 }; } }
+    const rab = (S.rab && S.rab.items) || {};
+    const rabOf = (c) => rab[String(c.username || "").toLowerCase()];
+    const showRab = !!(S.rab && S.rab.total > 0);
+    renderFilters(res.summary || {}, res.items.filter((c) => rabOf(c) && !c.flagged).length);
+    let items = res.items;
+    if (S.rabBlind) items = items.filter((c) => rabOf(c) && !c.flagged);
+    if (S.sort === "rab") items = items.slice().sort((a, b) => ((rabOf(b) || {}).usulan || 0) - ((rabOf(a) || {}).usulan || 0));
+    const wrap = document.getElementById("compTableWrap");
+    if (!items.length) {
+      wrap.innerHTML = `<div class="spy-empty">Tidak ada kompetitor yang cocok dengan filter ini.</div>`;
+      return;
+    }
+    wrap.innerHTML = `<div class="table-wrap"><table class="spy-table">
+      <thead><tr><th style="width:34px"></th><th>Penyedia</th><th title="Alasan penyedia dipantau, hanya dari produk yang bersaing dengan produk Elitech">Dasar pantau</th><th>Lokasi</th><th title="Produk bersaing dengan NIE/AKD dan merek terisi / total produk">Produk</th>${showRab ? '<th title="Berapa usulan RS di RAB 2027 yang mengacu ke penyedia ini">Diacu RS (RAB)</th>' : ""}<th>Aktivitas</th><th>Harga</th><th>Terakhir aktif</th><th></th></tr></thead>
+      <tbody>${items.map((c) => `<tr class="${c.new_count > 0 ? "spy-new-row" : ""}">
+        <td><button class="spy-star${c.flagged ? " on" : ""}" title="${c.flagged ? "Lepas tanda pantauan" : "Tandai untuk dipantau"}" onclick="spyToggleFlagList(${c.id},${c.flagged ? 0 : 1})">${c.flagged ? "&#9733;" : "&#9734;"}</button></td>
+        <td><div class="spy-co">${spyAvatar(c.name)}<div style="min-width:0">${c.new_count > 0 ? '<span class="spy-dot" title="Ada aktivitas belum dibaca"></span>' : ""}<a href="#" onclick="spyOpenCompetitor(${c.id});return false;">${esc(c.name)}</a><div class="muted" style="font-size:12px">${esc(c.username)}</div></div></div></td>
+        <td>${spyDasarPills(c)}</td>
+        <td>${esc([c.city, c.province].filter(Boolean).join(", ") || "-")}</td>
+        <td class="spy-num"><b>${c.spy_rel_count || 0}</b><span class="muted"> / ${c.product_count}</span></td>
+        ${showRab ? spyRabCell(rabOf(c)) : ""}
+        <td>${c.new_count > 0 ? spyPill("spy-p-alert", `${c.new_count} baru`) : ""}<div class="muted" style="font-size:12px;margin-top:2px">30 hari: ${c.new_30 || 0} produk · ${c.chg_30 || 0} harga</div></td>
+        <td class="spy-num">${fmtIDR(c.min_price)} &ndash; ${fmtIDR(c.max_price)}<div class="muted" style="font-size:12px">rata-rata ${fmtIDR(c.avg_price)}</div></td>
+        <td class="spy-num">${fmtDate(c.last_activity_at)}</td>
+        <td><button class="btn btn-outline btn-sm" onclick="spyOpenCompetitor(${c.id})">Buka</button></td>
+      </tr>`).join("")}</tbody></table></div>${spyRabBelum(S.rab)}`;
+  };
+  S.reload = load;
+  let t = null;
+  ["compSearchQ", "compProvQ"].forEach((id) => document.getElementById(id).addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 250); }));
+  document.getElementById("compSort").addEventListener("change", (e) => { S.sort = e.target.value; load(); });
+  await load();
+}
+
+function spyRabCell(r) {
+  if (!r) return `<td class="spy-num muted">-</td>`;
+  return `<td class="spy-num"><b>${r.usulan}</b> usulan<div class="muted" style="font-size:12px">${r.rs} RS &middot; ${r.provinsi} prov</div></td>`;
+}
+// penyedia yang diacu RS di RAB tetapi belum pernah ditemukan spy (titik buta pemantauan)
+function spyRabBelum(rab) {
+  if (!rab || !rab.belum_di_spy || !rab.belum_di_spy.length) return "";
+  const rows = rab.belum_di_spy.slice(0, 15).map((r) => `<tr>
+      <td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.nama || r.username)}</a><div class="muted" style="font-size:12px">${esc(r.username)}</div></td>
+      <td class="spy-num"><b>${r.usulan}</b></td><td class="spy-num">${r.rs}</td><td class="spy-num">${fmtIDR(r.harga_tengah)}</td><td>${esc(r.produk_teratas || "")}</td></tr>`).join("");
+  return `<div style="margin-top:18px"><div class="card-title">Diacu RS di RAB, belum ada di daftar spy (${rab.jumlah_belum_di_spy || rab.belum_di_spy.length})</div>
+    <div class="muted" style="margin:4px 0 8px">Penyedia ini belum pernah muncul di hasil pencarian profil, jadi aktivitasnya belum terpantau. Buka halamannya di e-katalog, lalu pertimbangkan menambah profil atau kata kunci produknya.</div>
+    <div class="table-wrap"><table class="spy-table"><thead><tr><th>Penyedia</th><th>Usulan</th><th>RS</th><th>Harga tengah</th><th>Produk yang diacu</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+async function spyRabRefresh() {
+  try {
+    const r = await apiPost("/api/spy/rab/refresh", {});
+    STATE.spy.rab = r;
+    showToast(`Data RAB diperbarui: ${r.jumlah} penyedia`, "success");
+  } catch (e) { return showToast(e.message, "error"); }
+  if (STATE.spy.reload) STATE.spy.reload();
+}
+
+function spySetKelas(k) { STATE.spy.kelas = k; if (STATE.spy.reload) STATE.spy.reload(); }
+function spySetFilter(key, v) { STATE.spy[key] = !!v; if (STATE.spy.reload) STATE.spy.reload(); }
+async function spyToggleFlagList(id, want) {
+  try { await apiPost(`/api/spy/competitors/${id}/watch`, { flagged: !!want }); } catch (e) { return showToast(e.message, "error"); }
+  if (STATE.spy.reload) STATE.spy.reload();
+  spyRefreshBell();
+}
+
+// ---- Dashboard satu kompetitor
+function spyFlagBtn(id, flagged) {
+  return `<button id="spyFlagBtn" class="btn ${flagged ? "btn-primary" : "btn-outline"} btn-sm" onclick="spyToggleFlagDash(${id},${flagged ? 0 : 1})">${flagged ? "&#9733; Dipantau" : "&#9734; Tandai pantau"}</button>`;
+}
+async function spyToggleFlagDash(id, want) {
+  try { await apiPost(`/api/spy/competitors/${id}/watch`, { flagged: !!want }); } catch (e) { return showToast(e.message, "error"); }
+  if (STATE.spy.dash) STATE.spy.dash.flagged = !!want;
+  document.getElementById("spyFlagBtn").outerHTML = spyFlagBtn(id, want);
+  spyRefreshBell();
+}
+async function spySaveMemo(id) {
+  try {
+    await apiPost(`/api/spy/competitors/${id}/watch`, { flagged: !!(STATE.spy.dash && STATE.spy.dash.flagged), memo: document.getElementById("spyMemo").value });
+    showToast("Memo tersimpan", "success");
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+// ---- Log otomatis + catatan manual (catatan selalu menempel pada satu entri log)
+function spyNoteHtml(n, id, bare = false) {
+  return `<div class="spy-note${n.important ? " imp" : ""}"${bare ? ' style="margin-top:0"' : ""}>
+      <div class="spy-note-meta">${n.important ? "&#9733;" : "&#9998;"} <b style="color:var(--sp-ink)">Catatan</b>${n.tag ? spyPill("spy-p-note", n.tag) : ""}<span>${fmtDate(n.note_date)}</span>
+        <button class="spy-note-x" title="Hapus catatan" onclick="spyDeleteNote(${id},${n.id})">Hapus</button></div>
+      <div class="spy-note-text">${esc(n.note)}</div></div>`;
+}
+
+function spyInlineHtml(id, eventId) {
+  const D = STATE.spy.dash;
+  return `<div class="spy-inline">
+      <textarea id="spyInlineText" rows="2" placeholder="Catatan untuk entri ini (mis. turun harga jelang tender, ikut tender RS X)..."></textarea>
+      <div class="spy-inline-row">
+        <select id="spyInlineTag"><option value="">Jenis manuver...</option>${(D.tags || []).map((t) => `<option>${esc(t)}</option>`).join("")}</select>
+        <label class="spy-chk"><input type="checkbox" id="spyInlineImp" /> Penting</label>
+        <span class="spy-grow"></span>
+        <button class="btn btn-outline btn-sm" onclick="spyCloseInline()">Batal</button>
+        <button class="btn btn-primary btn-sm" onclick="spySaveNote(${id},${eventId})">Simpan</button>
+      </div></div>`;
+}
+
+// harga Elitech terendah pada profil yang sama -> pembanding harga kompetitor
+function spyOurMin(profile) {
+  const o = ((STATE.spy.dash && STATE.spy.dash.ours) || {})[profile] || [];
+  const v = o.map((x) => Number(x.price)).filter((x) => x > 0);
+  return v.length ? Math.min(...v) : null;
+}
+function spyVsPill(price, profile) {
+  const m = spyOurMin(profile), pr = Number(price);
+  if (!m || !pr) return "";
+  const pct = ((pr - m) / m) * 100;
+  if (Math.abs(pct) < 0.05) return spyPill("spy-p-biasa", "sama dengan Elitech");
+  return pct < 0 ? spyPill("spy-p-down", `${Math.abs(pct).toFixed(1)}% di bawah Elitech`, `Elitech terendah ${SPY_IDR(m)}`)
+    : spyPill("spy-p-new", `${pct.toFixed(1)}% di atas Elitech`, `Elitech terendah ${SPY_IDR(m)}`);
+}
+
+function spyLogEntryHtml(it, id) {
+  const D = STATE.spy.dash;
+  if (it.kind === "note") {
+    return `<div class="spy-entry">
+        <span class="spy-mark spy-mk-note">&#9998;</span>
+        <div style="min-width:0">${spyNoteHtml(it.n, id, true)}</div><div></div></div>`;
+  }
+  const e = it.e, m = spyEventMeta(e);
+  const attached = it.notes.map((n) => spyNoteHtml(n, id)).join("");
+  const open = D.inline === e.id;
+  const vs = e.event_type === "PRICE_CHANGE" ? spyVsPill(e.new_value, e.detail) : "";
+  return `<div class="spy-entry${e.is_new ? " is-new" : ""}">
+      <span class="spy-mark spy-mk-${m.key}">${m.icon}</span>
+      <div style="min-width:0">
+        <div class="spy-e-top">${spyPill(m.pill, m.label)}${e.is_new ? spyPill("spy-p-alert", "Baru") : ""}</div>
+        <div class="spy-e-title">${spyProductLink({ product_id: e.product_id, name: e.product_name })}</div>
+        <div class="spy-e-detail">${spyEventDetail(e)}${vs}</div>
+        ${attached}${open ? spyInlineHtml(id, e.id) : ""}
+      </div>
+      <div class="spy-e-side">${open ? "" : `<button class="spy-ghost" onclick="spyOpenInline(${e.id})">&#9998; ${it.notes.length ? "Tambah catatan" : "Beri catatan"}</button>`}</div></div>`;
+}
+
+// Daftar log (dipakai tab Aktivitas, Perubahan produk, Perubahan harga). pred: saring jenis entri.
+function spyLogView(pred, chips, emptyMsg) {
+  const D = STATE.spy.dash;
+  const attachedTo = {}, free = [];
+  (D.notes || []).forEach((n) => (n.event_id ? (attachedTo[n.event_id] = attachedTo[n.event_id] || []).push(n) : free.push(n)));
+  let items = (D.events || []).filter(pred).map((e) => ({ kind: "event", e, date: e.event_date || "", notes: attachedTo[e.id] || [], group: spyEventMeta(e).group, ord: 0, seq: e.id }));
+  if (chips) items = items.concat(free.map((n) => ({ kind: "note", n, date: n.note_date || "", group: "note", ord: 1, seq: n.id })));
+  let head = "";
+  if (chips) {
+    const count = (g) => (g === "all" ? items.length : items.filter((i) => i.group === g).length);
+    const noteCount = (D.notes || []).length;
+    head = `<div class="spy-filter">${SPY_LOG_FILTERS.map(([k, l]) => `<button class="spy-chip${D.filter === k ? " active" : ""}" onclick="spySetLogFilter('${k}')">${l}<i>${k === "note" ? noteCount : count(k)}</i></button>`).join("")}</div>`;
+    if (D.filter === "note") items = items.filter((i) => i.kind === "note" || i.notes.length);
+    else if (D.filter !== "all") items = items.filter((i) => i.group === D.filter);
+  }
+  items.sort((a, b) => b.date.localeCompare(a.date) || a.ord - b.ord || b.seq - a.seq);
+  const shown = items.slice(0, D.limit);
+  let html = "", lastDay = null;
+  shown.forEach((it) => {
+    if (it.date !== lastDay) { html += `<div class="spy-day">${esc(spyDayLabel(it.date))}</div>`; lastDay = it.date; }
+    html += spyLogEntryHtml(it, D.id);
+  });
+  if (!shown.length) html = `<div class="spy-empty">${emptyMsg}</div>`;
+  const more = items.length > shown.length ? `<div style="text-align:center;margin-top:10px"><button class="btn btn-outline btn-sm" onclick="spyMoreLog()">Tampilkan lebih banyak (${items.length - shown.length} lagi)</button></div>` : "";
+  return `${head}<div class="spy-log">${html}</div>${more}`;
+}
+
+function spyCoverageHint() {
+  const c = STATE.spy.dash.coverage || {};
+  if (!c.snapshots) return "Belum ada snapshot tersimpan untuk penyedia ini.";
+  return `Data tersedia dari ${c.snapshots} snapshot (${fmtDate(c.first)} &ndash; ${fmtDate(c.last)}). Perubahan baru terdeteksi bila ada minimal 2 snapshot yang berbeda; jalankan pengambilan data lagi untuk memperbarui.`;
+}
+
+const SPY_LOG_FILTERS = [["all", "Semua"], ["new", "Produk baru"], ["price", "Harga"], ["status", "Status"], ["note", "Catatan saya"]];
+const SPY_MAIN_TABS = [
+  ["log", "Aktivitas", "Semua kejadian yang tercatat otomatis, ditambah catatan Anda."],
+  ["produk", "Perubahan produk", "Produk yang baru muncul di katalog dan produk yang berubah status (aktif / nonaktif)."],
+  ["harga", "Perubahan harga", "Harga naik atau turun antar snapshot, dibandingkan dengan harga Elitech pada kategori yang sama."],
+  ["saing", "Produk bersaing", "Produk yang spesifikasinya sesuai dengan produk Elitech. Klik satu produk untuk melihat apa yang berbeda, mana yang unggul, dan mana yang kalah."],
+  ["semua", "Semua produk", "Seluruh produk penyedia ini, dikelompokkan menurut kemiripan dengan produk Elitech."],
+];
+const SPY_GRUP = [
+  ["SAINGAN", "Saingan Elitech", "Di kategori yang kita jual dan spesifikasinya sesuai"],
+  ["PERLU_CEK", "Perlu dicek", "Di kategori yang kita jual, kecocokan spesifikasi belum pasti"],
+  ["TIDAK_SESUAI", "Spek tidak sesuai", "Di kategori yang kita jual tetapi spesifikasi tidak sesuai"],
+  ["LAINNYA", "Lainnya", "Di luar kategori produk kita"],
+];
+
+function spyTabCounts() {
+  const D = STATE.spy.dash, ev = D.events || [];
+  const t = (types) => ev.filter((e) => types.includes(e.event_type));
+  const unread = (arr) => arr.filter((e) => e.is_new).length;
+  const prod = t(["NEW_PRODUCT", "STATUS_CHANGE"]), harga = t(["PRICE_CHANGE"]);
+  return {
+    log: { n: ev.length + (D.notes || []).filter((x) => !x.event_id).length, u: unread(ev) },
+    produk: { n: prod.length, u: unread(prod) },
+    harga: { n: harga.length, u: unread(harga) },
+    saing: { n: (D.products || []).filter((p) => p.kemiripan === "SAINGAN").length, u: 0 },
+    semua: { n: (D.products || []).length, u: 0 },
+  };
+}
+
+function spyRenderTabs() {
+  const D = STATE.spy.dash, cnt = spyTabCounts();
+  document.getElementById("spyMainTabs").innerHTML = SPY_MAIN_TABS.map(([k, l]) =>
+    `<button class="spy-mtab${D.tab === k ? " active" : ""}" onclick="spySetMainTab('${k}')">${l}<i>${cnt[k].n}</i>${cnt[k].u ? '<span class="spy-dot" style="margin:0 0 0 6px" title="Ada yang baru"></span>' : ""}</button>`).join("");
+}
+
+function spySetMainTab(k) {
+  const D = STATE.spy.dash;
+  D.tab = k; D.limit = 30; D.inline = null;
+  spyRenderTabs(); spyRenderBody();
+}
+
+function spyRenderLog() { spyRenderTabs(); spyRenderBody(); } // nama lama: dipakai setelah catatan disimpan/dihapus
+
+function spyRenderBody() {
+  const D = STATE.spy.dash, el = document.getElementById("spyBody");
+  if (!el || !D) return;
+  const tab = SPY_MAIN_TABS.find((x) => x[0] === D.tab) || SPY_MAIN_TABS[0];
+  const grid = document.getElementById("spyGrid");
+  if (grid) grid.classList.toggle("spy-noside", D.tab !== "log");
+  const side = document.getElementById("spySide");
+  if (side) side.style.display = D.tab === "log" ? "" : "none";
+  let body = "";
+  if (D.tab === "log") body = spyLogView(() => true, true, D.filter === "note" ? "Belum ada catatan. Klik &ldquo;Beri catatan&rdquo; pada entri log mana pun." : `Belum ada aktivitas tercatat. <div class="spy-sub" style="margin-top:6px">${spyCoverageHint()}</div>`);
+  else if (D.tab === "produk") body = spyProdukSummary() + spyLogView((e) => e.event_type === "NEW_PRODUCT" || e.event_type === "STATUS_CHANGE", false, `Belum ada produk baru atau perubahan status.<div class="spy-sub" style="margin-top:6px">${spyCoverageHint()}</div>`);
+  else if (D.tab === "harga") body = spyHargaSummary() + spyLogView((e) => e.event_type === "PRICE_CHANGE", false, `Belum ada perubahan harga tercatat.<div class="spy-sub" style="margin-top:6px">${spyCoverageHint()}</div>`);
+  else if (D.tab === "saing") body = spySaingView();
+  else body = spySemuaView();
+  el.innerHTML = `<div class="spy-sub" style="margin-top:0">${tab[2]}</div>${body}`;
+}
+
+function spySetLogFilter(k) { STATE.spy.dash.filter = k; STATE.spy.dash.limit = 30; spyRenderBody(); }
+function spyMoreLog() { STATE.spy.dash.limit += 30; spyRenderBody(); }
+function spyOpenInline(eventId) { STATE.spy.dash.inline = eventId; spyRenderBody(); const t = document.getElementById("spyInlineText"); if (t) t.focus(); }
+function spyCloseInline() { STATE.spy.dash.inline = null; spyRenderBody(); }
+
+// ---- Ringkasan kecil di atas tab Perubahan produk / harga
+function spyStat(label, val, sub = "") {
+  return `<div class="spy-kpi"><span>${label}</span><b>${val}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
+}
+function spyProdukSummary() {
+  const ev = STATE.spy.dash.events || [];
+  const d30 = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const baru = ev.filter((e) => e.event_type === "NEW_PRODUCT");
+  const st = ev.filter((e) => e.event_type === "STATUS_CHANGE");
+  return `<div class="spy-kpis" style="margin:0 0 6px">${spyStat("Produk baru (total)", baru.length)}${spyStat("Produk baru (30 hari)", baru.filter((e) => e.event_date >= d30).length)}${spyStat("Jadi nonaktif", st.filter((e) => e.old_value === "ACTIVE").length)}${spyStat("Aktif kembali", st.filter((e) => e.new_value === "ACTIVE").length)}</div>`;
+}
+function spyHargaSummary() {
+  const ev = (STATE.spy.dash.events || []).filter((e) => e.event_type === "PRICE_CHANGE");
+  if (!ev.length) return "";
+  const turun = ev.filter((e) => Number(e.new_value) < Number(e.old_value));
+  const pcts = ev.map((e) => spyPct(e.old_value, e.new_value)).filter((x) => x !== null);
+  const big = turun.map((e) => ({ e, p: spyPct(e.old_value, e.new_value) })).sort((a, b) => a.p - b.p)[0];
+  const latest = {};
+  ev.forEach((e) => { if (!latest[e.product_id] || e.event_date > latest[e.product_id].event_date) latest[e.product_id] = e; });
+  const murah = Object.values(latest).filter((e) => { const m = spyOurMin(e.detail); return m && Number(e.new_value) < m; }).length;
+  return `<div class="spy-kpis" style="margin:0 0 6px">${spyStat("Turun harga", turun.length, "ancaman bagi kita")}${spyStat("Naik harga", ev.length - turun.length)}${spyStat("Rata-rata perubahan", `${(pcts.reduce((a, b) => a + b, 0) / (pcts.length || 1)).toFixed(1)}%`)}${spyStat("Penurunan terbesar", big ? `${big.p.toFixed(1)}%` : "-", big ? esc((big.e.product_name || "").slice(0, 38)) : "")}${spyStat("Di bawah harga Elitech", murah, "produk, harga terbaru")}</div>`;
+}
+
+// ---- Tab Produk bersaing: klik produk -> perbandingan dengan produk Elitech
+function spyPickOurs(profile, price) {
+  const o = ((STATE.spy.dash.ours || {})[profile] || []).filter((x) => Number(x.price) > 0);
+  if (!o.length) return o[0] || null;
+  return o.reduce((a, b) => (Math.abs(b.price - price) < Math.abs(a.price - price) ? b : a));
+}
+function spyToggleProd(pid) {
+  const D = STATE.spy.dash;
+  D.open[pid] = !D.open[pid];
+  spyRenderBody();
+}
+function spySelectOurs(pid, oid) { STATE.spy.dash.cmp[pid] = Number(oid); spyRenderBody(); }
+
+const spyNum = (v) => { const m = String(v ?? "").replace(",", ".").match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; };
+function spyVerdict(kind, text) {
+  const cls = { win: "spy-v-win", lose: "spy-v-lose", same: "spy-v-same", info: "spy-v-info" }[kind];
+  const ico = { win: "&#10003;", lose: "&#10007;", same: "=", info: "i" }[kind];
+  return `<span class="spy-verdict ${cls}"><b>${ico}</b> ${text}</span>`;
+}
+
+function spyCompareRows(p, o) {
+  const rows = []; // {aspek, ours, theirs, v:{kind,text}}
+  const add = (aspek, ours, theirs, v) => rows.push({ aspek, ours, theirs, v });
+  const op = Number(o.price), pp = Number(p.price);
+  if (op > 0 && pp > 0) {
+    const pct = ((pp - op) / op) * 100;
+    add("Harga (sebelum pajak)", SPY_IDR(op), SPY_IDR(pp),
+      Math.abs(pct) < 0.05 ? { kind: "same", text: "sama" }
+        : pct > 0 ? { kind: "win", text: `Elitech lebih murah ${pct.toFixed(1)}%` } : { kind: "lose", text: `Elitech lebih mahal ${Math.abs(pct).toFixed(1)}%` });
+  }
+  const ot = spyNum(o.tkdn), pt = spyNum(p.tkdn);
+  if (ot !== null || pt !== null) {
+    add("TKDN", ot === null ? "-" : `${ot}%`, pt === null ? "-" : `${pt}%`,
+      ot === null || pt === null ? { kind: "info", text: "data tidak lengkap" } : ot > pt ? { kind: "win", text: "Elitech lebih tinggi" } : ot < pt ? { kind: "lose", text: "Elitech lebih rendah" } : { kind: "same", text: "sama" });
+  }
+  add("NIE / SKP-IP", `<span class="muted">tidak tercatat</span>`, p.has_nie ? `<span class="spy-mono">${esc(p.nie || "-")} / ${esc(p.skp_ip || "-")}</span>` : "-", { kind: p.has_nie ? "info" : "win", text: p.has_nie ? "kompetitor punya NIE/AKD" : "kompetitor tanpa NIE/AKD" });
+  add("Merek", esc(o.brand || "-"), esc(p.has_brand ? p.brand : "-"), { kind: "info", text: p.brand_milik ? "merek = nama penyedia" : "" });
+  const ver = (p.labels_json || "").includes("Verified");
+  add("Terverifikasi", "-", ver ? "Ya" : "Tidak", { kind: "info", text: "" });
+  add("Terjual", "-", String(p.unit_sold ?? 0), { kind: "info", text: "" });
+  // spesifikasi: label dari penilaian profil ("Label: STATUS [nilai]") dicocokkan dengan spek Elitech
+  const ours = {};
+  (o.specs || []).forEach((s) => { ours[String(s.label).toLowerCase()] = s.value; });
+  String(p.spec_details || "").split(" | ").forEach((part) => {
+    const m = part.match(/^(.*?): ([A-Z_]+)(?: \[(.*)\])?$/);
+    if (!m) return;
+    const [, label, st, val] = m;
+    const ov = ours[label.toLowerCase()];
+    const a = spyNum(ov), b = spyNum(val);
+    let v;
+    if (st === "TIDAK_DITEMUKAN") v = { kind: "info", text: "tidak tertulis di halaman kompetitor" };
+    else if (a !== null && b !== null) v = a > b ? { kind: "win", text: "Elitech lebih besar" } : a < b ? { kind: "lose", text: "Elitech lebih kecil" } : { kind: "same", text: "sama" };
+    else v = { kind: st === "SESUAI" ? "same" : "info", text: st === "SESUAI" ? "memenuhi syarat" : st.toLowerCase() };
+    add(`Spek: ${esc(label)}`, ov ? esc(ov) : `<span class="muted">-</span>`, val ? esc(val) : "-", v);
+  });
+  return rows;
+}
+
+function spySaingView() {
+  const D = STATE.spy.dash;
+  const list = (D.products || []).filter((p) => p.kemiripan === "SAINGAN")
+    .sort((a, b) => Number(b.spy_relevan) - Number(a.spy_relevan) || Number(a.price) - Number(b.price));
+  if (!list.length) return `<div class="spy-empty">Belum ada produk yang spesifikasinya sesuai dengan produk Elitech.</div>`;
+  return list.map((p) => {
+    const ourList = (D.ours || {})[p.profile_name] || [];
+    const sel = D.cmp[p.product_id] ? ourList.find((x) => x.id === D.cmp[p.product_id]) : spyPickOurs(p.profile_name, Number(p.price));
+    const open = !!D.open[p.product_id];
+    let verdictSum = "", body = "";
+    if (sel) {
+      const rows = spyCompareRows(p, sel);
+      const w = rows.filter((r) => r.v.kind === "win").length, l = rows.filter((r) => r.v.kind === "lose").length;
+      verdictSum = `${spyPill("spy-p-new", `Elitech unggul ${w}`)} ${spyPill("spy-p-down", `kalah ${l}`)}`;
+      if (open) {
+        body = `<div class="spy-cmp">
+          <div class="spy-cmp-pick"><span class="muted">Dibandingkan dengan</span>
+            <select onchange="spySelectOurs('${esc(p.product_id)}', this.value)">${ourList.map((x) => `<option value="${x.id}"${x.id === sel.id ? " selected" : ""}>${esc(x.name)} · ${SPY_IDR(x.price)}</option>`).join("")}</select>
+            <a href="${esc(p.product_url || "#")}" target="_blank" rel="noopener" class="spy-ghost" style="text-decoration:none">Buka di katalog &#8599;</a></div>
+          <div class="table-wrap"><table class="spy-table spy-cmp-table"><thead><tr><th>Aspek</th><th>Elitech</th><th>Kompetitor</th><th>Hasil</th></tr></thead><tbody>
+          ${rows.map((r) => `<tr><td>${r.aspek}</td><td>${r.ours}</td><td>${r.theirs}</td><td>${r.v.text ? spyVerdict(r.v.kind, r.v.text) : ""}</td></tr>`).join("")}
+          </tbody></table></div></div>`;
+      }
+    } else if (open) body = `<div class="spy-empty">Belum ada produk Elitech di kategori ini pada Product Mapping.</div>`;
+    return `<div class="spy-prodcard${open ? " open" : ""}">
+      <div class="spy-prodcard-head" onclick="spyToggleProd('${esc(p.product_id)}')">
+        <span class="spy-caret">${open ? "&#9662;" : "&#9656;"}</span>
+        <div style="min-width:0;flex:1">
+          <div class="spy-e-title">${esc(p.name)}</div>
+          <div class="spy-e-detail"><b class="spy-num">${SPY_IDR(p.price)}</b>${sel ? spyVsPill(p.price, p.profile_name) : ""}${spyProofPills(p)}${p.spy_relevan ? spyPill("spy-p-spy", "Target spy") : ""}</div>
+        </div>
+        <div>${verdictSum}</div>
+      </div>${body}</div>`;
+  }).join("");
+}
+
+// ---- Tab Semua produk
+function spySemuaView() {
+  const D = STATE.spy.dash, prods = D.products || [];
+  const chips = SPY_GRUP.map(([k, l]) => `<button class="spy-chip${D.tabProd === k ? " active" : ""}" onclick="spySetProdGroup('${k}')">${l}<i>${prods.filter((p) => p.kemiripan === k).length}</i></button>`).join("");
+  const g = SPY_GRUP.find((x) => x[0] === D.tabProd) || SPY_GRUP[0];
+  const items = prods.filter((p) => p.kemiripan === g[0]);
+  return `<div class="spy-filter">${chips}</div><div class="spy-sub">${g[2]}.</div>${spyTable(["Produk &amp; bukti NIE/AKD / merek", "Harga", "Spek", "Status"], items.map(spyProductRow), 15, "Tidak ada produk di kelompok ini.")}`;
+}
+function spySetProdGroup(k) { STATE.spy.dash.tabProd = k; spyRenderBody(); }
+
+async function spyReloadDash(id) {
+  const d = await apiGet(`/api/spy/competitors/${id}`);
+  const D = STATE.spy.dash;
+  if (!D || D.id !== id) return;
+  // status "baru" hanya berlaku pada kunjungan ini: pertahankan dari data awal
+  const baru = new Set((D.events || []).filter((e) => e.is_new).map((e) => e.id));
+  D.events = (d.events || []).map((e) => ({ ...e, is_new: baru.has(e.id) }));
+  D.notes = d.notes || [];
+  spyRenderLog();
+}
+
+async function spySaveNote(id, eventId) {
+  const text = document.getElementById("spyInlineText").value.trim();
+  if (!text) return showToast("Isi catatan terlebih dahulu", "error");
+  try {
+    await apiPost(`/api/spy/competitors/${id}/notes`, {
+      note: text, tag: document.getElementById("spyInlineTag").value, note_date: spyToday(),
+      important: document.getElementById("spyInlineImp").checked, event_id: eventId,
+    });
+    STATE.spy.dash.inline = null;
+    await spyReloadDash(id);
+    showToast("Catatan tersimpan", "success");
+  } catch (e) { showToast(e.message, "error"); }
+}
+async function spyDeleteNote(id, noteId) {
+  if (!confirm("Hapus catatan ini?")) return;
+  try {
+    await apiDelete(`/api/spy/notes/${noteId}`);
+    await spyReloadDash(id);
+  } catch (e) { showToast(e.message, "error"); }
+}
+
+// ---- Panel "Dasar pemantauan": menampilkan persis nilai NIE / SKP-IP dan Merek yang membuat penyedia jadi target
+function spyProofHtml(d) {
+  const c = d.competitor;
+  const withProof = (d.products || []).filter((p) => p.has_nie || p.has_brand)
+    .sort((a, b) => Number(b.spy_relevan) - Number(a.spy_relevan) || Number(a.price) - Number(b.price));
+  if (!withProof.length) return `<div class="spy-empty">Tidak ada produk dengan NIE/AKD dan merek.<br>Penyedia ini dianggap kompetitor biasa.</div>`;
+  const cards = withProof.map((p, i) => {
+    const kv = [];
+    kv.push(`<dt>NIE / SKP-IP</dt><dd>${esc(p.nie || "-")} / ${esc(p.skp_ip || "-")}</dd>`);
+    kv.push(`<dt>Merek</dt><dd class="sans"><b>${esc(p.has_brand ? p.brand : "-")}</b>${p.brand_milik ? " " + spyPill("spy-p-brand", "= nama penyedia", "Merek tampak sama dengan nama penyedia: indikasi pemilik merek") : ""}</dd>`);
+    return `<div class="spy-proof${p.spy_relevan ? "" : " off"}${i >= 3 ? " spy-extra" : ""}">
+      <div class="spy-proof-name">${spyProductLink(p)}</div>
+      <div style="margin-top:4px">${p.spy_relevan ? spyPill("spy-p-sim", "Memenuhi syarat spy") : spyPill("spy-p-off", p.has_nie && p.has_brand ? "Di luar produk kita" : (p.has_nie ? "Merek kosong" : "NIE kosong"), "Tidak dihitung sebagai dasar pemantauan")}</div>
+      <dl class="spy-kv">${kv.join("")}</dl></div>`;
+  }).join("");
+  const rel = withProof.filter((p) => p.spy_relevan).length;
+  return `<div class="spy-sub" style="margin:0">${rel} dari ${withProof.length} produk ini memenuhi syarat (NIE/AKD dan merek terisi, bersaing dengan Elitech); hanya itu yang membuat ${esc(c.name)} menjadi target spy.</div>
+    <div class="spy-more">${cards}${spyMoreBtn(withProof.length, 3)}</div>`;
+}
+
+async function renderCompetitorDashboard(id) {
+  const main = document.getElementById("mainContent");
+  const d = await apiGet(`/api/spy/competitors/${id}`);
+  const c = d.competitor;
+  const sc = d.similar_counts || {};
+  const firstGrup = SPY_GRUP.find(([k]) => sc[k])?.[0] || "SAINGAN";
+  STATE.spy.dash = { id: c.id, flagged: !!c.flagged, events: d.events || [], notes: d.notes || [], tags: d.tags || [], products: d.products || [],
+    ours: d.ours || {}, coverage: d.coverage || {}, tab: "log", filter: "all", limit: 30, inline: null, tabProd: firstGrup, open: {}, cmp: {} };
+  const dasarTxt = c.kelas === "SPY" ? spyDasarPills(c) : "";
+  const go = (t) => `onclick="spySetMainTab('${t}')" style="cursor:pointer" title="Buka tab"`;
+
+  main.innerHTML = `
+    <div class="card">
+      <button class="spy-back" onclick="navigateTo('competitors')">&larr; Kembali ke daftar</button>
+      <div class="spy-head">
+        <div class="spy-head-main">
+          ${spyAvatar(c.name, " spy-avatar-lg")}
+          <div style="min-width:0">
+            <h3>${esc(c.name)} ${spyKelasPill(c)} ${dasarTxt}</h3>
+            <div class="muted">${esc(c.username)} · ${esc([c.city, c.province].filter(Boolean).join(", ") || "-")} · Kategori: ${esc((c.categories || "-").slice(0, 120))}</div>
+          </div>
+        </div>
+        <div>${spyFlagBtn(c.id, c.flagged)}</div>
+      </div>
+      <div class="spy-kpis">
+        <div class="spy-kpi spy-kpi-link" ${go("semua")}><span>Total produk</span><b>${c.product_count}</b></div>
+        <div class="spy-kpi spy-kpi-link" ${go("saing")}><span>Produk bersaing</span><b>${sc.SAINGAN || 0}</b><small>spek sesuai produk Elitech</small></div>
+        <div class="spy-kpi spy-kpi-link" ${go("produk")}><span>Produk baru (30 hari)</span><b>${c.new_30 || 0}</b></div>
+        <div class="spy-kpi spy-kpi-link" ${go("harga")}><span>Harga berubah (30 hari)</span><b>${c.chg_30 || 0}</b></div>
+        <div class="spy-kpi"><span>Rentang harga</span><b style="font-size:15px;line-height:1.5">${SPY_IDR(c.min_price)} &ndash; ${SPY_IDR(c.max_price)}</b></div>
+      </div>
+    </div>
+
+    <div class="spy-grid" id="spyGrid">
+      <div class="card spy-main">
+        <div class="spy-mtabs" id="spyMainTabs"></div>
+        <div id="spyBody"></div>
+      </div>
+      <div class="spy-col" id="spySide">
+        <div class="card">
+          <div class="spy-sec-head"><div class="spy-sec-title">Dasar pemantauan</div></div>
+          ${spyProofHtml(d)}
+        </div>
+        <div class="card">
+          <div class="spy-sec-head"><div class="spy-sec-title">Memo</div></div>
+          <textarea id="spyMemo" rows="4" style="width:100%;box-sizing:border-box;resize:vertical" placeholder="Memo umum tentang kompetitor ini...">${esc(c.memo || "")}</textarea>
+          <div style="margin-top:8px;text-align:right"><button class="btn btn-outline btn-sm" onclick="spySaveMemo(${c.id})">Simpan memo</button></div>
+        </div>
+      </div>
+    </div>`;
+  spyRenderTabs();
+  spyRenderBody();
+
+  if ((d.events || []).some((e) => e.is_new)) { // sudah ditampilkan: tandai dibaca supaya titik/notifikasi hilang di kunjungan berikutnya
+    try { await apiPost("/api/spy/notifications/seen", { competitor_id: c.id }); } catch (_) {}
+    spyRefreshBell();
+  }
+}
+
+// ------------------------------------------------------------------ 5. Product Mapping
+async function renderMappingPage() {
+  await refreshProfiles();
+  const res = await apiGet("/api/internal-products");
+  const items = res.items || [];
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Internal Product Mapping (Produk Perusahaan Anda)</div>
+          <div class="muted">Langkah opsional: daftarkan produk & harga internal Anda di sini agar halaman Price Analysis otomatis menghitung selisih harga vs kompetitor.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" onclick="checkInternalDuplicates()" title="Cari produk kembar (ID varian sheet sama atau nama sama) lalu pilih mana yang dihapus">Cek Duplikat</button>
+          <button class="btn btn-outline btn-sm" onclick="importInternalFromGSheet()" title="Tarik daftar produk & link spesifikasi langsung dari Google Sheet Spesifikasi">↓ Import dari Google Sheet</button>
+          <button class="btn btn-primary btn-sm" onclick="openInternalProductForm()">+ Tambah Produk Internal</button>
+        </div>
+      </div>
+      ${items.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Produk Internal</th><th>SKU</th><th>Profil Kompetitor</th><th>Harga Internal</th><th>TKDN</th><th>Status</th><th>Aksi</th></tr></thead>
+        <tbody>
+          ${items.map((x) => `<tr>
+            <td><b>${esc(x.name)}</b><div class="muted">${esc(x.brand)}</div></td>
+            <td>${esc(x.sku || "-")}</td>
+            <td><span class="badge badge-blue">${esc(x.profile_name || "Belum dipetakan")}</span></td>
+            <td><b>${fmtIDR(x.price)}</b></td>
+            <td>${x.tkdn != null ? x.tkdn + "%" : "-"}</td>
+            <td><span class="badge ${x.enabled ? "badge-green" : "badge-gray"}">${x.enabled ? "Aktif" : "Nonaktif"}</span></td>
+            <td>
+              <button class="btn btn-outline btn-sm" onclick='openInternalProductForm(${JSON.stringify(x).replace(/'/g, "&#39;")})'>Edit</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteInternalProduct(${x.id})">Hapus</button>
+            </td>
+          </tr>`).join("")}
+        </tbody>
+      </table></div>` : `<div class="empty-state"><h4>Belum ada produk internal</h4><p>Tambahkan produk internal (mis. ELITECH PM PRO-3) agar Price Analysis dapat menghitung posisi harga otomatis.</p></div>`}
+    </div>
+  `;
+}
+
+// ---- Cek duplikat Product Mapping
+let DUP_GROUPS = [];
+
+async function checkInternalDuplicates() {
+  try {
+    const res = await apiGet("/api/internal-products/duplicates");
+    DUP_GROUPS = res.groups || [];
+    if (!DUP_GROUPS.length) return showToast("Tidak ada duplikat ditemukan", "success");
+    renderDuplicateModal(res);
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+function renderDuplicateModal(res) {
+  const diffStyle = "background:#FEF9C3;";
+  const groupHtml = DUP_GROUPS.map((g, gi) => {
+    const differ = (f) => new Set(g.items.map((x) => String(x[f] ?? ""))).size > 1;
+    const dSku = differ("sku"), dPrice = differ("price"), dProf = differ("profile_name"), dTkdn = differ("tkdn");
+    return `<div class="card" style="margin-bottom:12px;padding:10px 12px;">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+        <b>${esc(g.items[0].name)}</b>
+        <span class="badge badge-blue">${esc(g.reason)}</span>
+        <span class="muted">${g.items.length} baris</span>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Hapus?</th><th>Produk</th><th>SKU</th><th>Profil</th><th>Harga</th><th>TKDN</th><th>Sumber</th><th>Catatan</th><th>Diperbarui</th></tr></thead>
+        <tbody>${g.items.map((x) => `<tr>
+          <td style="text-align:center;"><input type="checkbox" class="dup-chk" data-g="${gi}" data-id="${x.id}" ${x.recommended ? "" : "checked"} onchange="dupOnChange(this)" style="width:auto;" /></td>
+          <td><b>${esc(x.name)}</b>${x.recommended ? ` <span class="badge badge-green">Disarankan dipertahankan</span>` : ""}<div class="muted">#${x.id} · ${esc(x.brand)}${x.enabled ? "" : " · nonaktif"}</div></td>
+          <td style="${dSku ? diffStyle : ""}">${esc(x.sku || "-")}</td>
+          <td style="${dProf ? diffStyle : ""}">${esc(x.profile_name || "-")}</td>
+          <td style="${dPrice ? diffStyle : ""}">${fmtIDR(x.price)}</td>
+          <td style="${dTkdn ? diffStyle : ""}">${x.tkdn != null ? x.tkdn + "%" : "-"}</td>
+          <td>${x.source_key ? "Google Sheet" : "Manual"}</td>
+          <td>${x.notes_len ? x.notes_len + " karakter" : "-"}</td>
+          <td class="muted">${esc((x.updated_at || "").replace("T", " "))}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>
+    </div>`;
+  }).join("");
+  const html = `
+    <div class="muted" style="margin-bottom:8px;">Ditemukan <b>${res.total_groups}</b> kelompok duplikat (${res.total_extra} baris berlebih). Centang baris yang ingin <b>dihapus</b>; sisakan minimal satu per kelompok. Kolom berwarna kuning = nilainya berbeda antar baris. Database dibackup otomatis sebelum menghapus.</div>
+    <div style="max-height:58vh;overflow:auto;padding-right:4px;">${groupHtml}</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
+      <button class="btn btn-outline" onclick="dupResetSuggestion()">Atur ulang ke saran</button>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span class="muted" id="dupCount"></span>
+        <button class="btn btn-outline" onclick="closeModal()">Tutup</button>
+        <button class="btn btn-danger" id="btnDupDelete" onclick="deleteSelectedDuplicates()">Hapus yang dicentang</button>
+      </div>
+    </div>`;
+  openModal("Cek Duplikat Product Mapping", html);
+  dupUpdateCount();
+}
+
+function dupUpdateCount() {
+  const n = document.querySelectorAll(".dup-chk:checked").length;
+  const el = document.getElementById("dupCount");
+  if (el) el.textContent = `${n} baris akan dihapus`;
+  const b = document.getElementById("btnDupDelete");
+  if (b) b.disabled = n === 0;
+}
+
+function dupOnChange(el) {
+  const all = [...document.querySelectorAll(`.dup-chk[data-g="${el.dataset.g}"]`)];
+  if (all.every((c) => c.checked)) {
+    el.checked = false;
+    showToast("Minimal satu produk per kelompok harus dipertahankan", "error");
+  }
+  dupUpdateCount();
+}
+
+function dupResetSuggestion() {
+  DUP_GROUPS.forEach((g, gi) => g.items.forEach((x) => {
+    const c = document.querySelector(`.dup-chk[data-g="${gi}"][data-id="${x.id}"]`);
+    if (c) c.checked = !x.recommended;
+  }));
+  dupUpdateCount();
+}
+
+async function deleteSelectedDuplicates() {
+  const ids = [...document.querySelectorAll(".dup-chk:checked")].map((c) => Number(c.dataset.id));
+  if (!ids.length) return;
+  if (!confirm(`Hapus ${ids.length} produk internal yang dicentang? Database akan dibackup otomatis dulu.`)) return;
+  try {
+    const res = await apiPost("/api/internal-products/delete-duplicates", { ids });
+    closeModal();
+    showToast(`${res.deleted} duplikat dihapus. Backup: ${res.backup}`, "success");
+    renderMappingPage();
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+async function importInternalFromGSheet() {
+  const defaultUrl = "https://docs.google.com/spreadsheets/d/11-9VbXcrTBz2NH0uwJKnA1hDLRef_T6kQv17OCnWROg/edit?gid=1527588431#gid=1527588431";
+  const url = prompt("Masukkan URL Google Sheet daftar produk/spesifikasi:", defaultUrl);
+  if (!url) return;
+  try {
+    showToast("Mengimpor data dari Google Sheet...", "info");
+    const res = await apiPost("/api/internal-products/import-gsheet", { sheet_url: url });
+    showToast(`Berhasil! ${res.imported} produk baru ditambahkan, ${res.updated} diperbarui.`, "success");
+    renderMappingPage();
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+function openInternalProductForm(item = null) {
+  const html = `
+    <div class="form-grid">
+      <div class="form-group"><label>Nama Produk Internal</label><input type="text" id="ipName" value="${esc(item?.name || "")}" placeholder="Contoh: ELITECH PM PRO-3" /></div>
+      <div class="form-group"><label>SKU / Kode</label><input type="text" id="ipSku" value="${esc(item?.sku || "")}" /></div>
+      <div class="form-group"><label>Merek</label><input type="text" id="ipBrand" value="${esc(item?.brand || "ELITECH")}" /></div>
+      <div class="form-group"><label>Petakan ke Profil Pencarian</label>
+        <select id="ipProfileId">
+          <option value="">-- Pilih Profil --</option>
+          ${STATE.profiles.map((p) => `<option value="${p.id}" ${item?.profile_id === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="form-group"><label>Harga Internal (Rp)</label><input type="text" inputmode="numeric" class="idr-input" id="ipPrice" value="${formatDots(item?.price)}" placeholder="Contoh: 34.000.000" /></div>
+      <div class="form-group"><label>TKDN (%)</label><input type="number" id="ipTkdn" value="${item?.tkdn ?? ""}" /></div>
+    </div>
+    <div class="form-group"><label>URL INAPROC (Opsional)</label><input type="text" id="ipUrl" value="${esc(item?.inaproc_url || "")}" /></div>
+    <div class="form-group"><label>Catatan</label><textarea id="ipNotes" rows="2">${esc(item?.notes || "")}</textarea></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn btn-outline" onclick="closeModal()">Batal</button>
+      <button class="btn btn-primary" onclick="saveInternalProduct(${item?.id || "null"})">Simpan</button>
+    </div>
+  `;
+  openModal(item ? "Edit Produk Internal" : "Tambah Produk Internal", html);
+}
+
+async function saveInternalProduct(id) {
+  const payload = {
+    name: document.getElementById("ipName").value.trim(),
+    sku: document.getElementById("ipSku").value.trim(),
+    brand: document.getElementById("ipBrand").value.trim() || "ELITECH",
+    profile_id: document.getElementById("ipProfileId").value ? Number(document.getElementById("ipProfileId").value) : null,
+    price: parseDots(document.getElementById("ipPrice").value),
+    tkdn: document.getElementById("ipTkdn").value ? Number(document.getElementById("ipTkdn").value) : null,
+    inaproc_url: document.getElementById("ipUrl").value.trim(),
+    notes: document.getElementById("ipNotes").value.trim(),
+    enabled: true,
+  };
+  if (!payload.name) return showToast("Nama produk wajib diisi", "error");
+  if (id) await apiPut(`/api/internal-products/${id}`, payload);
+  else await apiPost("/api/internal-products", payload);
+  closeModal();
+  showToast("Produk internal disimpan", "success");
+  renderMappingPage();
+}
+
+async function deleteInternalProduct(id) {
+  if (!confirm("Hapus produk internal ini?")) return;
+  await apiDelete(`/api/internal-products/${id}`);
+  showToast("Produk internal dihapus", "success");
+  renderMappingPage();
+}
+
+// ------------------------------------------------------------------ 6. Price Analysis
+async function renderPriceAnalysisPage() {
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Simulasi Harga SPH & Pagu Tender</div>
+          <div class="muted">Pilih kategori alat, lalu masukkan Harga SPH Anda dan Pagu Tender (exc PPN) untuk melihat kompetitor mana saja yang masuk pagu.</div>
+        </div>
+      </div>
+      <div class="form-grid" style="align-items:end;">
+        <div class="form-group" style="margin-bottom:0;"><label>Kategori / Profil Alat</label><select id="paProfile" title="Pilih kategori produk untuk dianalisis">${profileOptionsHtml()}</select></div>
+        <div class="form-group" style="margin-bottom:0;"><label>Filter Kecocokan Spek</label><select id="paSpecFilter" title="Tentukan apakah analisis hanya menghitung produk yang spesifikasinya cocok">
+          <option value="all">Semua Produk Kompetitor</option>
+          <option value="matching">Hanya Spec Matching (Green)</option>
+          <option value="candidates">Kandidat (Green + Yellow)</option>
+        </select></div>
+        <div class="form-group" style="margin-bottom:0;"><label>Harga Internal / SPH (Rp)</label><input type="text" inputmode="numeric" class="idr-input" id="paInternalOverride" placeholder="Contoh: 34.000.000" title="Masukkan harga produk internal / SPH per unit (sebelum PPN)" /></div>
+        <div class="form-group" style="margin-bottom:0;"><label>Pagu per Unit exc PPN (Rp)</label><input type="text" inputmode="numeric" class="idr-input" id="paPaguPrice" placeholder="Contoh: 67.000.000" title="Masukkan Pagu per unit (sebelum PPN) dari paket tender" /></div>
+        <div><button class="btn btn-primary" id="btnPaApply" title="Hitung ulang posisi harga dan status pagu">Hitung & Analisis</button></div>
+      </div>
+    </div>
+    <div class="kpi-grid" id="paKpis"></div>
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><div class="card-title">Distribusi Harga</div></div><div class="chart-box"><canvas id="chartPaDist"></canvas></div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Tren Harga Historis</div></div><div class="chart-box"><canvas id="chartPaTrend"></canvas></div></div>
+    </div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">Peringkat Harga Kompetitor</div></div>
+      <div id="paTable"></div>
+    </div>
+  `;
+  const savedSph = localStorage.getItem("ci_pa_sph");
+  const savedPagu = localStorage.getItem("ci_pa_pagu");
+  if (savedSph) document.getElementById("paInternalOverride").value = formatDots(savedSph);
+  if (savedPagu) document.getElementById("paPaguPrice").value = formatDots(savedPagu);
+
+  const load = async () => {
+    const profEl = document.getElementById("paProfile");
+    if (!profEl) return;
+    const prof = profEl.value;
+    const sf = document.getElementById("paSpecFilter").value;
+    const ov = parseDots(document.getElementById("paInternalOverride").value);
+    const pagu = parseDots(document.getElementById("paPaguPrice").value);
+    if (ov !== null) localStorage.setItem("ci_pa_sph", String(ov));
+    else localStorage.removeItem("ci_pa_sph");
+    if (pagu !== null) localStorage.setItem("ci_pa_pagu", String(pagu));
+    else localStorage.removeItem("ci_pa_pagu");
+
+    const qs = new URLSearchParams({ profile_name: prof, spec_filter: sf });
+    if (ov !== null) qs.set("internal_price", ov);
+    if (pagu !== null) qs.set("pagu_price", pagu);
+    const d = await apiGet(`/api/analysis/prices?${qs.toString()}`);
+    const kpisEl = document.getElementById("paKpis");
+    const tblEl = document.getElementById("paTable");
+    if (!kpisEl || !tblEl) return;
+    const s = d.summary;
+    kpisEl.innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">Internal Price (SPH)</div><div class="kpi-value">${fmtIDR(s.internal_price)}</div><div class="kpi-sub">${esc(s.internal_source || "Belum ada baseline")}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Competitor Lowest</div><div class="kpi-value" style="color:var(--success)">${fmtIDR(s.min_price)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Competitor Median</div><div class="kpi-value">${fmtIDR(s.median_price)}</div><div class="kpi-sub">Avg: ${fmtIDR(s.avg_price)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Competitor Highest</div><div class="kpi-value" style="color:var(--danger)">${fmtIDR(s.max_price)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Vs Median</div><div class="kpi-value">${s.percentage_difference != null ? (s.percentage_difference > 0 ? "+" : "") + s.percentage_difference + "%" : "-"}</div><div class="kpi-sub">${esc(s.market_position)}</div></div>
+      ${s.pagu_price != null ? `<div class="kpi-card"><div class="kpi-label">Pagu Unit (${fmtIDR(s.pagu_price)})</div><div class="kpi-value" style="color:${s.internal_masuk_pagu ? "var(--success)" : "var(--danger)"}">${s.internal_masuk_pagu === true ? "MASUK PAGU" : s.internal_masuk_pagu === false ? "DI ATAS PAGU" : "-"}</div><div class="kpi-sub">${s.competitors_masuk_pagu} dari ${s.count} kompetitor masuk pagu</div></div>` : ""}
+    `;
+    renderBarChart("chartPaDist", d.distribution.map((b) => b.label), [{ label: "Produk", data: d.distribution.map((b) => b.count), backgroundColor: "#2563EB", borderRadius: 6 }]);
+    renderLineChart("chartPaTrend", d.trends.map((t) => t.date), [
+      { label: "Median", data: d.trends.map((t) => t.median), borderColor: "#2563EB", tension: 0.2 },
+      { label: "Minimum", data: d.trends.map((t) => t.min), borderColor: "#16A34A", tension: 0.2 },
+    ]);
+    const rows = d.ranking || [];
+    const hasPagu = s.pagu_price != null;
+    tblEl.innerHTML = rows.length
+      ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Produk</th><th>Penyedia</th><th>Harga</th><th>Selisih vs Internal</th>${hasPagu ? "<th>Status Pagu</th>" : ""}<th>Spec</th></tr></thead><tbody>
+          ${rows.slice(0, 100).map((r, i) => {
+            const diff = s.internal_price != null ? r.price - s.internal_price : null;
+            const paguBadge = hasPagu ? `<td><span class="badge ${r.pagu_status === "MASUK PAGU" ? "badge-green" : "badge-red"}">${esc(r.pagu_status)}</span></td>` : "";
+            return `<tr><td>${i + 1}</td><td><a href="#" onclick="openProductModal('${esc(r.product_id)}');return false;">${esc(r.name)}</a></td>
+              <td>${esc(r.seller_name)}</td><td><b>${fmtIDR(r.price)}</b></td>
+              <td>${diff != null ? `<span class="badge ${diff < 0 ? "badge-red" : "badge-green"}">${fmtIDR(diff)}</span>` : "-"}</td>
+              ${paguBadge}
+              <td>${specBadge(r)}</td></tr>`;
+          }).join("")}
+        </tbody></table></div>`
+      : `<div class="empty-state">Tidak ada data harga untuk filter ini.</div>`;
+  };
+  document.getElementById("btnPaApply").addEventListener("click", load);
+  document.getElementById("paProfile").addEventListener("change", load);
+  document.getElementById("paSpecFilter").addEventListener("change", load);
+  await load();
+}
+
+// ------------------------------------------------------------------ 7. Specification Analysis
+async function renderSpecAnalysisPage() {
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card" style="padding:14px 20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <select id="saProfile" style="width:260px;">${profileOptionsHtml()}</select>
+        <span class="muted">Klik nama produk untuk melihat spesifikasi lengkap INAPROC, lalu klik <b>Match</b> atau <b>Not Match</b> untuk verifikasi manual.</span>
+      </div>
+    </div>
+    <div class="kpi-grid" id="saKpis"></div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">Matriks Perbandingan & Verifikasi Spesifikasi</div></div>
+      <div id="saTable"></div>
+    </div>
+  `;
+  const load = async () => {
+    const profEl = document.getElementById("saProfile");
+    if (!profEl) return;
+    const prof = profEl.value;
+    const d = await apiGet(`/api/analysis/specifications?profile_name=${encodeURIComponent(prof)}`);
+    const kpisEl = document.getElementById("saKpis");
+    const tblEl = document.getElementById("saTable");
+    if (!kpisEl || !tblEl) return;
+    const c = d.counts || { MATCH: 0, NEEDS_VERIFICATION: 0, NOT_MATCH: 0, UNFILTERED: 0 };
+    kpisEl.innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">Matching</div><div class="kpi-value" style="color:var(--success)">${c.MATCH}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Needs Verification</div><div class="kpi-value" style="color:var(--warning)">${c.NEEDS_VERIFICATION}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Not Matching</div><div class="kpi-value" style="color:var(--danger)">${c.NOT_MATCH}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Unfiltered</div><div class="kpi-value">${c.UNFILTERED}</div></div>
+    `;
+    tblEl.innerHTML = (d.items || []).length
+      ? `<div class="table-wrap"><table><thead><tr><th>Produk</th><th>Penyedia</th><th>Status</th><th>Rincian Spek</th><th>Bukti</th><th>Verifikasi Manual</th></tr></thead><tbody>
+          ${d.items.slice(0, 100).map((r) => `<tr>
+            <td><a href="#" onclick="openProductModal('${esc(r.product_id)}');return false;"><b>${esc(r.name)}</b></a><div class="muted">${esc(r.profile_name)}</div></td>
+            <td>${esc(r.seller_name)}</td>
+            <td>${specBadge(r)}</td>
+            <td>${esc(r.spec_details || "-")}</td>
+            <td class="muted">${esc((r.spec_evidence || "-").slice(0, 100))}</td>
+            <td style="white-space:nowrap;">
+              <button class="btn btn-outline btn-sm" onclick="verifyProductSpec('${esc(r.product_id)}','MATCH')">Match</button>
+              <button class="btn btn-outline btn-sm" onclick="verifyProductSpec('${esc(r.product_id)}','NOT_MATCH')">Not Match</button>
+            </td>
+          </tr>`).join("")}
+        </tbody></table></div>`
+      : `<div class="empty-state">Belum ada data spesifikasi.</div>`;
+  };
+  document.getElementById("saProfile").addEventListener("change", load);
+  await load();
+}
+
+// ------------------------------------------------------------------ 8. Market Overview
+async function renderMarketOverviewPage() {
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card" style="padding:14px 20px;">
+      <select id="moProfile" style="width:260px;">${profileOptionsHtml()}</select>
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><div class="card-title">Produk & Kompetitor per Kategori</div></div><div class="chart-box"><canvas id="chartMoCat"></canvas></div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Distribusi Wilayah (Provinsi)</div></div><div class="chart-box"><canvas id="chartMoReg"></canvas></div></div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><div class="card-title">Merek Paling Banyak Terdaftar</div></div><div class="chart-box"><canvas id="chartMoBrand"></canvas></div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Penyedia Baru Ditemukan</div></div><div id="moNewProv"></div></div>
+    </div>
+  `;
+  const load = async () => {
+    const prof = document.getElementById("moProfile").value;
+    const d = await apiGet(`/api/analysis/market?profile_name=${encodeURIComponent(prof)}`);
+    renderBarChart("chartMoCat", d.by_category.slice(0, 10).map((x) => x.category), [
+      { label: "Produk", data: d.by_category.slice(0, 10).map((x) => x.product_count), backgroundColor: "#2563EB", borderRadius: 6 },
+      { label: "Kompetitor", data: d.by_category.slice(0, 10).map((x) => x.competitor_count), backgroundColor: "#F59E0B", borderRadius: 6 },
+    ]);
+    renderBarChart("chartMoReg", d.by_region.slice(0, 10).map((x) => x.province), [{ label: "Produk", data: d.by_region.slice(0, 10).map((x) => x.product_count), backgroundColor: "#16A34A", borderRadius: 6 }], true);
+    renderBarChart("chartMoBrand", d.by_brand.slice(0, 10).map((x) => x.brand), [{ label: "Listing", data: d.by_brand.slice(0, 10).map((x) => x.product_count), backgroundColor: "#6366F1", borderRadius: 6 }], true);
+    document.getElementById("moNewProv").innerHTML = d.new_providers.length
+      ? `<table><thead><tr><th>Penyedia</th><th>Provinsi</th><th>Ditemukan</th></tr></thead><tbody>
+          ${d.new_providers.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.province || "-")}</td><td>${fmtDate(p.first_discovered_at)}</td></tr>`).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">Belum ada penyedia baru.</div>`;
+  };
+  document.getElementById("moProfile").addEventListener("change", load);
+  await load();
+}
+
+// ------------------------------------------------------------------ 9. Search History
+async function renderSearchHistoryPage() {
+  const res = await apiGet("/api/search-history");
+  const items = res.items || [];
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-header"><div class="card-title">Riwayat Sesi Pencarian</div></div>
+      ${items.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Tanggal</th><th>Mode</th><th>Profil / Keyword</th><th>Halaman</th><th>Produk</th><th>Durasi</th><th>Status</th><th>Aksi</th></tr></thead>
+        <tbody>
+          ${items.map((s) => {
+            const dur = s.status === "running" && s.started_at
+              ? Math.max(0, Math.round((Date.now() - new Date(s.started_at).getTime()) / 1000)) + "s (berjalan)"
+              : (s.duration_seconds || 0) + "s";
+            const canCancel = s.status === "running" || s.status === "queued";
+            return `<tr>
+            <td>${fmtDate(s.started_at)}</td>
+            <td>${esc(s.mode)}</td>
+            <td><b>${esc(s.profile_name)}</b>${s.stage && canCancel ? `<div class="muted">${esc(s.stage)}</div>` : ""}${s.error_message ? `<div class="muted" style="color:var(--danger)">${esc(s.error_message)}</div>` : ""}</td>
+            <td>${s.pages_processed}</td>
+            <td>${s.products_collected}</td>
+            <td>${dur}</td>
+            <td><span class="badge ${s.status === "completed" ? "badge-green" : s.status === "failed" ? "badge-red" : "badge-blue"}">${esc(s.status)}</span></td>
+            <td style="white-space:nowrap;">
+              ${canCancel ? `<button class="btn btn-danger btn-sm" onclick="cancelHistorySession('${esc(s.id)}')">Batalkan</button>` : ""}
+              <button class="btn btn-outline btn-sm" onclick="reopenSession('${esc(s.id)}')">Buka Hasil</button>
+              <button class="btn btn-outline btn-sm" onclick="downloadExport('xlsx', null, '${esc(s.id)}')">Excel</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteSession('${esc(s.id)}')">Hapus</button>
+            </td>
+          </tr>`;
+          }).join("")}
+        </tbody>
+      </table></div>` : `<div class="empty-state">Belum ada riwayat pencarian.</div>`}
+    </div>
+  `;
+}
+
+function reopenSession(sessionId) {
+  STATE.searchState.session_id = sessionId;
+  STATE.searchState.page = 1;
+  navigateTo("search");
+}
+
+async function cancelHistorySession(id) {
+  if (!confirm("Batalkan proses pencarian yang sedang berjalan? Data profil yang sudah selesai tetap tersimpan.")) return;
+  try {
+    await apiPost(`/api/search/${id}/cancel`);
+    showToast("Permintaan pembatalan dikirim", "info");
+    setTimeout(renderSearchHistoryPage, 1000);
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+async function deleteSession(id) {
+  if (!confirm("Hapus riwayat sesi ini?")) return;
+  await apiDelete(`/api/search-history/${id}`);
+  showToast("Sesi dihapus", "success");
+  renderSearchHistoryPage();
+}
+
+// ------------------------------------------------------------------ 10. Data Snapshots
+async function renderSnapshotsPage() {
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card" style="padding:14px 20px;">
+      <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+        <select id="snProfile" style="width:240px;">${profileOptionsHtml()}</select>
+        <select id="snOld" style="width:160px;"></select>
+        <span>vs</span>
+        <select id="snNew" style="width:160px;"></select>
+        <button class="btn btn-primary btn-sm" id="btnSnCompare">Bandingkan</button>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><div class="card-title">Perubahan Harga</div></div><div id="snPriceChanges"></div></div>
+      <div class="card"><div class="card-header"><div class="card-title">Produk Baru Ditemukan</div></div><div id="snNewProds"></div></div>
+    </div>
+    <div class="card"><div class="card-header"><div class="card-title">Produk Tidak Terlihat di Snapshot Terbaru</div><div class="muted">Catatan: Produk yang tidak muncul belum tentu dihapus permanen oleh penjual.</div></div><div id="snMissing"></div></div>
+  `;
+
+  const load = async (dOld = "", dNew = "") => {
+    const prof = document.getElementById("snProfile").value;
+    const qs = new URLSearchParams({ profile_name: prof });
+    if (dOld) qs.set("date_old", dOld);
+    if (dNew) qs.set("date_new", dNew);
+    const d = await apiGet(`/api/snapshots?${qs.toString()}`);
+
+    const dates = d.available_dates || [];
+    const optHtml = dates.map((dt) => `<option value="${dt}">${dt}</option>`).join("");
+    const selOld = document.getElementById("snOld");
+    const selNew = document.getElementById("snNew");
+    if (!selOld.innerHTML || dOld === "") {
+      selOld.innerHTML = optHtml;
+      selNew.innerHTML = optHtml;
+      if (d.date_old) selOld.value = d.date_old;
+      if (d.date_new) selNew.value = d.date_new;
+    }
+
+    document.getElementById("snPriceChanges").innerHTML = d.price_changes.length
+      ? `<table><thead><tr><th>Produk</th><th>Lama</th><th>Baru</th><th>Perubahan</th></tr></thead><tbody>
+          ${d.price_changes.map((x) => `<tr><td>${esc(x.product_name)}</td><td>${fmtIDR(x.price_old)}</td><td>${fmtIDR(x.price_new)}</td>
+          <td><span class="badge ${x.diff > 0 ? "badge-red" : "badge-green"}">${x.pct_change > 0 ? "+" : ""}${x.pct_change}%</span></td></tr>`).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">Tidak ada perubahan harga antar snapshot yang dipilih.</div>`;
+
+    document.getElementById("snNewProds").innerHTML = d.new_products.length
+      ? `<table><thead><tr><th>Produk</th><th>Penyedia</th><th>Harga</th></tr></thead><tbody>
+          ${d.new_products.slice(0, 30).map((x) => `<tr><td>${esc(x.product_name)}</td><td>${esc(x.seller_name)}</td><td>${fmtIDR(x.price)}</td></tr>`).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">Tidak ada produk baru.</div>`;
+
+    document.getElementById("snMissing").innerHTML = d.missing_products.length
+      ? `<table><thead><tr><th>Produk</th><th>Penyedia</th><th>Harga Terakhir</th></tr></thead><tbody>
+          ${d.missing_products.slice(0, 30).map((x) => `<tr><td>${esc(x.product_name)}</td><td>${esc(x.seller_name)}</td><td>${fmtIDR(x.price)}</td></tr>`).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">Tidak ada produk hilang.</div>`;
+  };
+
+  document.getElementById("btnSnCompare").addEventListener("click", () => {
+    load(document.getElementById("snOld").value, document.getElementById("snNew").value);
+  });
+  document.getElementById("snProfile").addEventListener("change", () => load("", ""));
+  await load();
+}
+
+// ------------------------------------------------------------------ 11. Product Configuration Editor
+let _CFG_SELECTED_ID = null;
+
+async function renderProductConfigPage() {
+  await refreshProfiles();
+  if (!_CFG_SELECTED_ID && STATE.profiles.length) _CFG_SELECTED_ID = STATE.profiles[0].id;
+  const current = STATE.profiles.find((p) => p.id === _CFG_SELECTED_ID) || null;
+
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="grid-2" style="grid-template-columns: 280px 1fr;">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Profil Produk</div>
+          <button class="btn btn-primary btn-sm" onclick="createNewProfilePrompt()">+ Baru</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px;max-height:600px;overflow-y:auto;">
+          ${STATE.profiles.map((p) => `
+            <a class="nav-item ${p.id === _CFG_SELECTED_ID ? "active" : ""}" onclick="selectConfigProfile(${p.id})">
+              ${esc(p.name)} ${!p.enabled ? '<span class="badge badge-gray">Off</span>' : ""}
+            </a>
+          `).join("")}
+        </div>
+      </div>
+
+      <div class="card" id="cfgEditorCard">
+        ${current ? renderConfigEditorHtml(current) : `<div class="empty-state">Pilih atau buat profil baru.</div>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderConfigEditorHtml(p) {
+  const specs = p.specs || [];
+  return `
+    <div class="card-header">
+      <div><div class="card-title">${esc(p.name)}</div><div class="muted">Slug: ${esc(p.slug)}</div></div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-outline btn-sm" onclick="duplicateConfigProfile(${p.id})">Duplikat</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteConfigProfile(${p.id})">Hapus</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchCfgTab('basic', this)">Basic Settings</button>
+      <button class="tab-btn" onclick="switchCfgTab('inter', this)">Intermediate Settings</button>
+      <button class="tab-btn" onclick="switchCfgTab('specs', this)">Specification Builder</button>
+    </div>
+
+    <div id="cfgTabBasic">
+      <div class="form-grid">
+        <div class="form-group"><label>Nama Produk / Profil</label><input type="text" id="cfgName" value="${esc(p.name)}" /></div>
+        <div class="form-group"><label>Kategori</label><input type="text" id="cfgCategory" value="${esc(p.category || "Medical Equipment")}" /></div>
+        <div class="form-group"><label>Harga Minimum (Rp)</label><input type="text" inputmode="numeric" class="idr-input" id="cfgMinPrice" value="${formatDots(p.min_price)}" /></div>
+        <div class="form-group"><label>Harga Maksimum (Rp)</label><input type="text" inputmode="numeric" class="idr-input" id="cfgMaxPrice" value="${formatDots(p.max_price)}" /></div>
+      </div>
+      <div class="form-group"><label>Kata Kunci Pencarian (pisahkan dengan koma)</label>
+        <textarea id="cfgKeywords" rows="2">${esc((p.keywords || []).join(", "))}</textarea>
+      </div>
+      <div class="form-group">
+        <label><input type="checkbox" id="cfgEnabled" ${p.enabled ? "checked" : ""} style="width:auto;margin-right:6px;" /> Aktifkan Profil Ini</label>
+      </div>
+    </div>
+
+    <div id="cfgTabInter" class="hidden">
+      <div class="form-group"><label>Kata Wajib di Nama Produk (Include Any — pisahkan koma)</label>
+        <textarea id="cfgInclude" rows="2">${esc((p.name_include_any || []).join(", "))}</textarea>
+      </div>
+      <div class="form-group"><label>Kata Pengecualian (Exclude — pisahkan koma)</label>
+        <textarea id="cfgExclude" rows="3">${esc((p.name_exclude || []).join(", "))}</textarea>
+      </div>
+    </div>
+
+    <div id="cfgTabSpecs" class="hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span class="muted">Tambahkan aturan spesifikasi untuk menyaring produk secara otomatis.</span>
+        <button class="btn btn-outline btn-sm" onclick="addSpecRow()">+ Tambah Spesifikasi</button>
+      </div>
+      <div id="specBuilderRows">
+        ${specs.map((s, idx) => renderSpecRowHtml(s, idx)).join("")}
+      </div>
+    </div>
+
+    <details class="advanced-box" style="margin-top:16px;">
+      <summary>Advanced Settings & JSON Preview</summary>
+      <div class="form-group" style="margin-top:10px;">
+        <label>Struktur JSON (Otomatis dibuat dari form)</label>
+        <textarea rows="8" readonly style="font-family:monospace;font-size:12px;">${esc(JSON.stringify(p, null, 2))}</textarea>
+      </div>
+    </details>
+
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;">
+      <button class="btn btn-primary" onclick="saveConfigProfile(${p.id})">Simpan Konfigurasi</button>
+    </div>
+  `;
+}
+
+function renderSpecRowHtml(s = {}, idx = 0) {
+  const op = s.op || s.operator || ">=";
+  const dt = s.data_type || s.type || "number";
+  const val = s.value ?? s.target_value ?? "";
+  return `
+    <div class="card spec-row" style="padding:12px;margin-bottom:10px;background:#F8FAFC;">
+      <div class="form-grid">
+        <div class="form-group"><label>Nama Spesifikasi</label><input type="text" class="sp-label" value="${esc(s.label || s.name || "")}" placeholder="Display >=15 inch" /></div>
+        <div class="form-group"><label>Tipe Data</label>
+          <select class="sp-type">
+            <option value="number" ${dt === "number" ? "selected" : ""}>Number</option>
+            <option value="text" ${dt === "text" ? "selected" : ""}>Text</option>
+            <option value="boolean" ${dt === "boolean" ? "selected" : ""}>Boolean</option>
+            <option value="select" ${dt === "select" ? "selected" : ""}>Select</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Unit</label><input type="text" class="sp-unit" value="${esc(s.unit || "")}" placeholder="inch, channel, liter" /></div>
+        <div class="form-group"><label>Operator</label>
+          <select class="sp-op">
+            <option value=">=" ${op === ">=" ? "selected" : ""}>Greater than or equal (>=)</option>
+            <option value=">" ${op === ">" ? "selected" : ""}>Greater than (>)</option>
+            <option value="==" ${op === "==" ? "selected" : ""}>Equals (==)</option>
+            <option value="!=" ${op === "!=" ? "selected" : ""}>Not equals (!=)</option>
+            <option value="<=" ${op === "<=" ? "selected" : ""}>Less than or equal (<=)</option>
+            <option value="<" ${op === "<" ? "selected" : ""}>Less than (<)</option>
+            <option value="contains" ${op === "contains" ? "selected" : ""}>Contains</option>
+            <option value="not_contains" ${op === "not_contains" ? "selected" : ""}>Does not contain</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Nilai Target</label><input type="text" class="sp-val" value="${esc(val)}" placeholder="15" /></div>
+        <div class="form-group"><label>Advanced Keyword Rule (Regex Opsional)</label><input type="text" class="sp-pattern" value="${esc(s.pattern || "")}" placeholder="Otomatis jika kosong" /></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <label><input type="checkbox" class="sp-req" ${s.wajib || s.required ? "checked" : ""} style="width:auto;margin-right:6px;" /> Wajib Ada</label>
+        <button class="btn btn-danger btn-sm" onclick="this.closest('.spec-row').remove()">Hapus Aturan</button>
+      </div>
+    </div>
+  `;
+}
+
+function addSpecRow() {
+  document.getElementById("specBuilderRows").insertAdjacentHTML("beforeend", renderSpecRowHtml({}, Date.now()));
+}
+
+function switchCfgTab(tab, btn) {
+  btn.parentElement.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+  btn.classList.add("active");
+  document.getElementById("cfgTabBasic").classList.toggle("hidden", tab !== "basic");
+  document.getElementById("cfgTabInter").classList.toggle("hidden", tab !== "inter");
+  document.getElementById("cfgTabSpecs").classList.toggle("hidden", tab !== "specs");
+}
+
+function selectConfigProfile(id) {
+  _CFG_SELECTED_ID = id;
+  renderProductConfigPage();
+}
+
+async function createNewProfilePrompt() {
+  const name = prompt("Masukkan nama profil produk baru (contoh: Ventilator ICU):");
+  if (!name || !name.trim()) return;
+  const res = await apiPost("/api/profiles", { name: name.trim(), keywords: [name.trim().toLowerCase()], enabled: true });
+  _CFG_SELECTED_ID = res.id;
+  showToast("Profil baru dibuat", "success");
+  renderProductConfigPage();
+}
+
+async function saveConfigProfile(id) {
+  const splitCsv = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
+  const specs = Array.from(document.querySelectorAll("#specBuilderRows .spec-row")).map((row) => ({
+    label: row.querySelector(".sp-label").value.trim(),
+    data_type: row.querySelector(".sp-type").value,
+    unit: row.querySelector(".sp-unit").value.trim(),
+    operator: row.querySelector(".sp-op").value,
+    target_value: row.querySelector(".sp-val").value.trim(),
+    pattern: row.querySelector(".sp-pattern").value.trim(),
+    required: row.querySelector(".sp-req").checked,
+  })).filter((s) => s.label);
+
+  const payload = {
+    name: document.getElementById("cfgName").value.trim(),
+    category: document.getElementById("cfgCategory").value.trim(),
+    enabled: document.getElementById("cfgEnabled").checked,
+    min_price: parseDots(document.getElementById("cfgMinPrice").value),
+    max_price: parseDots(document.getElementById("cfgMaxPrice").value),
+    keywords: splitCsv(document.getElementById("cfgKeywords").value),
+    name_include_any: splitCsv(document.getElementById("cfgInclude").value),
+    name_exclude: splitCsv(document.getElementById("cfgExclude").value),
+    specs,
+  };
+  await apiPut(`/api/profiles/${id}`, payload);
+  showToast("Konfigurasi disimpan & disinkronkan ke config.json", "success");
+  renderProductConfigPage();
+}
+
+async function duplicateConfigProfile(id) {
+  const res = await apiPost(`/api/profiles/${id}/duplicate`);
+  _CFG_SELECTED_ID = res.id;
+  showToast("Profil diduplikasi", "success");
+  renderProductConfigPage();
+}
+
+async function deleteConfigProfile(id) {
+  if (!confirm("Yakin ingin menghapus profil ini?")) return;
+  await apiDelete(`/api/profiles/${id}`);
+  _CFG_SELECTED_ID = null;
+  showToast("Profil dihapus", "success");
+  renderProductConfigPage();
+}
+
+// ------------------------------------------------------------------ 12. General Settings
+async function renderGeneralSettingsPage() {
+  const s = await apiGet("/api/settings");
+  const [curH, curM] = (s.scheduler_time || "07:00").split(":");
+  const hourOpts = Array.from({ length: 24 }, (_, i) => {
+    const hh = String(i).padStart(2, "0");
+    return `<option value="${hh}" ${hh === curH ? "selected" : ""}>${hh}</option>`;
+  }).join("");
+  const minOpts = Array.from({ length: 12 }, (_, i) => {
+    const mm = String(i * 5).padStart(2, "0");
+    return `<option value="${mm}" ${mm === curM ? "selected" : ""}>${mm}</option>`;
+  }).join("");
+
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-header"><div class="card-title">Jadwal Pengambilan Data Otomatis (Daily Auto-Scrape)</div></div>
+      <div class="form-grid">
+        <div class="form-group">
+          <label title="Jika aktif, aplikasi akan otomatis melakukan scraping sekali sehari pada jam yang ditentukan"><input type="checkbox" id="setSchedEnabled" ${s.scheduler_enabled ? "checked" : ""} style="width:auto;margin-right:6px;" /> Aktifkan Pengambilan Data Otomatis</label>
+          <span class="muted">Selama aplikasi berjalan, sistem mengambil data kompetitor sesuai interval hari (slider di bawah) pada jam yang ditentukan. Matikan centang ini untuk menghentikan semua pengambilan otomatis.</span>
+        </div>
+        <div class="form-group">
+          <label title="Jam eksekusi harian dalam format 24 jam (00:00 - 23:55)">Jam Eksekusi Harian (Format 24 Jam)</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="setSchedHour" style="width:90px;" onchange="updateSchedNext()">${hourOpts}</select>
+            <span>:</span>
+            <select id="setSchedMin" style="width:90px;" onchange="updateSchedNext()">${minOpts}</select>
+            <span class="muted">WIB (24h)</span>
+          </div>
+        </div>
+        <div class="form-group"><label>Terakhir Dijalankan</label><input type="text" readonly value="${esc(s.scheduler_last_run || "Belum pernah")}" /></div>
+      </div>
+      <div class="form-group" style="margin-top:10px;">
+        <label title="Seberapa sering data kompetitor diambil otomatis. 1 = setiap hari, 30 = sebulan sekali.">Update Data Setiap: <b id="setSchedIntervalLabel">${schedIntervalLabel(Number(s.scheduler_interval_days) || 1)}</b></label>
+        <div style="display:flex;gap:12px;align-items:center;">
+          <span class="muted">1</span>
+          <input type="range" id="setSchedInterval" min="1" max="30" step="1" value="${Number(s.scheduler_interval_days) || 1}" data-last="${esc(s.scheduler_last_run || "")}" oninput="updateSchedNext()" style="flex:1;max-width:420px;padding:0;" />
+          <span class="muted">30 hari</span>
+        </div>
+        <span class="muted" id="setSchedNext">${schedNextText(Number(s.scheduler_interval_days) || 1, s.scheduler_last_run || "", curH, curM)}</span>
+      </div>
+      <div class="form-group" style="margin-top:6px;">
+        <label title="Setelah sync harian selesai, hasil snapshot otomatis dikirim ke Google Sheets Anda"><input type="checkbox" id="setSchedAutoSheets" ${s.scheduler_auto_sheets ? "checked" : ""} style="width:auto;margin-right:6px;" /> Otomatis Kirim ke Google Sheets setelah Sync Otomatis selesai</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><div class="card-title">Pengaturan Pencarian & Data</div></div>
+      <div class="form-grid">
+        <div class="form-group"><label>Number of Search Pages (Default)</label><input type="number" id="setMaxPages" value="${s.max_pages ?? 6}" /></div>
+        <div class="form-group"><label>Reuse Recently Collected Data (Hari)</label><input type="number" id="setDetailAge" value="${s.detail_max_age_days ?? 7}" /></div>
+        <div class="form-group"><label title="Tombol Search Competitors memakai data tersimpan jika datanya lebih baru dari jumlah hari ini. Isi 0 agar selalu mencari di INAPROC.">Pakai Data Tersimpan Jika Lebih Baru Dari (Hari)</label><input type="number" min="0" id="setSearchCacheDays" value="${s.search_cache_days ?? 5}" /></div>
+        <div class="form-group"><label title="Penyedia tanpa merek umumnya distributor. Jika aktif, scraping (manual maupun otomatis) melewati produk tanpa merek dan lebih cepat. Produk Elitech tetap diambil.">Ambil Hanya Produk Bermerek</label>
+          <select id="setOnlyBranded">
+            <option value="false" ${!s.scrape_only_branded ? "selected" : ""}>Tidak (ambil semua produk)</option>
+            <option value="true" ${s.scrape_only_branded ? "selected" : ""}>Ya (lewati produk tanpa merek)</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Username Internal (Elitech)</label><input type="text" id="setElitechUser" value="${esc(s.elitech_username || "")}" /></div>
+        <div class="form-group"><label>Ambil Halaman Detail Produk</label>
+          <select id="setFetchDetail">
+            <option value="true" ${s.fetch_detail ? "selected" : ""}>Ya (Direkomendasikan)</option>
+            <option value="false" ${!s.fetch_detail ? "selected" : ""}>Tidak (Lebih Cepat)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><div class="card-title">Google Sheets Integration & Backup</div></div>
+      <div class="form-grid">
+        <div class="form-group"><label>Google Apps Script Web App URL</label><input type="text" id="setWebappUrl" value="${esc(s.webapp_url || "")}" /></div>
+        <div class="form-group">
+          <label>Token Sinkronisasi (KOMPETITOR_TOKEN) ${s.has_sheets_token ? '<span class="badge badge-green">✓ Token Tersimpan</span>' : '<span class="badge badge-yellow">Belum Diisi</span>'}</label>
+          <input type="password" id="gsTokenInput" placeholder="${s.has_sheets_token ? "Token sudah tersimpan (kosongkan jika tidak ingin mengubah)" : "Masukkan TOKEN dari Apps Script"}" />
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+        <button class="btn btn-outline btn-sm" onclick="syncGoogleSheetsNow()" title="Kirim hasil snapshot terbaru ke Google Spreadsheet sekarang">Kirim Snapshot ke Google Sheets</button>
+        <a class="btn btn-outline btn-sm" href="/api/backup" download title="Unduh salinan file database SQLite sebagai cadangan">Download Backup Database (.db)</a>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;">
+      <button class="btn btn-primary" onclick="saveGeneralSettings()">Simpan General Settings</button>
+    </div>
+  `;
+}
+
+function schedIntervalLabel(n) {
+  return n <= 1 ? "setiap hari" : `setiap ${n} hari`;
+}
+
+function schedNextText(n, last, hh, mm) {
+  const hm = `${hh}:${mm}`;
+  if (!last) return `Belum pernah berjalan. Akan jalan pada ${hm}, atau begitu aplikasi menyala setelah jam itu.`;
+  const d = new Date(String(last).slice(0, 10) + "T00:00:00");
+  d.setDate(d.getDate() + n);
+  const f = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  if (f(d) <= f(new Date())) return `Jadwal berikutnya: hari ini pukul ${hm} (atau segera setelah aplikasi menyala jika jamnya sudah lewat).`;
+  return `Jadwal berikutnya: ${f(d)} pukul ${hm}. Aplikasi harus sedang berjalan pada waktu itu.`;
+}
+
+function updateSchedNext() {
+  const el = document.getElementById("setSchedInterval");
+  if (!el) return;
+  const n = Number(el.value) || 1;
+  document.getElementById("setSchedIntervalLabel").textContent = schedIntervalLabel(n);
+  document.getElementById("setSchedNext").textContent = schedNextText(
+    n, el.dataset.last || "", document.getElementById("setSchedHour").value, document.getElementById("setSchedMin").value);
+}
+
+async function saveGeneralSettings() {
+  const hh = document.getElementById("setSchedHour").value;
+  const mm = document.getElementById("setSchedMin").value;
+  const payload = {
+    scheduler_enabled: document.getElementById("setSchedEnabled").checked,
+    scheduler_time: `${hh}:${mm}`,
+    scheduler_auto_sheets: document.getElementById("setSchedAutoSheets").checked,
+    scheduler_interval_days: Math.max(1, Math.min(30, Number(document.getElementById("setSchedInterval").value) || 1)),
+    max_pages: Number(document.getElementById("setMaxPages").value || 6),
+    detail_max_age_days: Number(document.getElementById("setDetailAge").value || 7),
+    search_cache_days: Math.max(0, Number(document.getElementById("setSearchCacheDays").value || 0)),
+    scrape_only_branded: document.getElementById("setOnlyBranded").value === "true",
+    elitech_username: document.getElementById("setElitechUser").value.trim(),
+    fetch_detail: document.getElementById("setFetchDetail").value === "true",
+    webapp_url: document.getElementById("setWebappUrl").value.trim(),
+  };
+  const tok = document.getElementById("gsTokenInput").value.trim();
+  if (tok) payload.google_sheets_token = tok;
+  await apiPut("/api/settings", payload);
+  await refreshSchedulerPill();
+  showToast("General Settings disimpan", "success");
+  renderGeneralSettingsPage();
+}
+
+async function syncGoogleSheetsNow() {
+  const token = document.getElementById("gsTokenInput").value.trim() || null;
+  try {
+    await apiPost("/api/export/google-sheets", { token });
+    showToast("Data berhasil dikirim ke Google Sheets!", "success");
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+// ------------------------------------------------------------------ 13. Advanced Settings
+async function renderAdvancedSettingsPage() {
+  const s = await apiGet("/api/settings");
+  const logsRes = await apiGet("/api/logs?limit=40");
+  const main = document.getElementById("mainContent");
+  main.innerHTML = `
+    <div class="card">
+      <div class="card-header"><div class="card-title">Playwright & Request Configuration</div></div>
+      <div class="form-grid">
+        <div class="form-group"><label>Browser Channel</label>
+          <select id="advChannel">
+            <option value="chrome" ${s.browser_channel === "chrome" ? "selected" : ""}>Google Chrome (Terinstal)</option>
+            <option value="" ${!s.browser_channel ? "selected" : ""}>Chromium Bawaan Playwright</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Headless Mode</label>
+          <select id="advHeadless">
+            <option value="false" ${!s.headless ? "selected" : ""}>Tampilkan Browser (Direkomendasikan)</option>
+            <option value="true" ${s.headless ? "selected" : ""}>Headless (Tanpa Jendela)</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Request Delay Min (detik)</label><input type="number" step="0.1" id="advDelayMin" value="${s.request_delay_min ?? 0.8}" /></div>
+        <div class="form-group"><label>Request Delay Max (detik)</label><input type="number" step="0.1" id="advDelayMax" value="${s.request_delay_max ?? 1.6}" /></div>
+        <div class="form-group"><label>Request Timeout (detik)</label><input type="number" id="advTimeout" value="${s.request_timeout ?? 30}" /></div>
+        <div class="form-group"><label>Retry Count</label><input type="number" id="advRetry" value="${s.retry_count ?? 3}" /></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button class="btn btn-primary" onclick="saveAdvancedSettings()">Simpan Advanced Settings</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><div class="card-title">System & Scraping Logs</div></div>
+      <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+        <table><thead><tr><th>Waktu</th><th>Level</th><th>Pesan</th></tr></thead><tbody>
+          ${(logsRes.items || []).map((l) => `<tr><td style="white-space:nowrap;">${fmtDate(l.created_at)}</td>
+          <td><span class="badge ${l.level === "ERROR" ? "badge-red" : l.level === "WARNING" ? "badge-yellow" : "badge-gray"}">${esc(l.level)}</span></td>
+          <td>${esc(l.message)}</td></tr>`).join("")}
+        </tbody></table>
+      </div>
+    </div>
+  `;
+}
+
+async function saveAdvancedSettings() {
+  await apiPut("/api/settings", {
+    browser_channel: document.getElementById("advChannel").value,
+    headless: document.getElementById("advHeadless").value === "true",
+    request_delay_min: Number(document.getElementById("advDelayMin").value || 0.8),
+    request_delay_max: Number(document.getElementById("advDelayMax").value || 1.6),
+    request_timeout: Number(document.getElementById("advTimeout").value || 30),
+    retry_count: Number(document.getElementById("advRetry").value || 3),
+  });
+  showToast("Advanced Settings disimpan", "success");
+}
